@@ -1,0 +1,189 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Estruturas Emergentes</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+:root{--bg:#07090d;--fg:#d8e0ea;--mut:#8696a8;--card:#10151c;--line:#223040;--acc:#e8b84a;--acc2:#4ac8c0;color-scheme:dark}
+@media (prefers-color-scheme:light){:root:not([data-theme=dark]){--bg:#eef1f4;--fg:#1b2430;--mut:#5b6877;--card:#fff;--line:#cdd5de;--acc:#9a6606;--acc2:#0b7f78;color-scheme:light}}
+:root[data-theme=light]{--bg:#eef1f4;--fg:#1b2430;--mut:#5b6877;--card:#fff;--line:#cdd5de;--acc:#9a6606;--acc2:#0b7f78;color-scheme:light}
+*{box-sizing:border-box}body{margin:0}body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+.w{max-width:1000px;margin:0 auto;padding-block:20px 60px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}h1{font-size:24px;margin:.2em 0}h2{font-size:18px;margin:1.6em 0 .4em;color:var(--acc)}
+p{margin:.4em 0}.mut{color:var(--mut)}
+nav{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}nav button{background:var(--card);color:var(--fg);border:1px solid var(--line);padding:8px 14px;border-radius:8px;cursor:pointer;font:inherit}
+nav button.on{border-color:var(--acc);color:var(--acc)}
+.grid{display:grid;gap:10px}.item{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.item h3{margin:0 0 4px;font-size:16px}.item b{color:var(--acc2);font-weight:600}.tag{font-size:12px;border:1px solid var(--line);border-radius:99px;padding:1px 8px;color:var(--mut);margin-left:6px}
+.tag.pick{color:var(--acc);border-color:var(--acc)}
+canvas{width:100%;max-width:720px;aspect-ratio:1;background:#000;border-radius:10px;display:block;image-rendering:pixelated;touch-action:none}
+.ctl{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:8px 0;font-size:13px}.ctl label{display:flex;gap:6px;align-items:center}
+.ctl button{background:var(--card);color:var(--fg);border:1px solid var(--line);padding:5px 10px;border-radius:6px;cursor:pointer}
+#st{font-variant-numeric:tabular-nums;color:var(--mut);font-size:13px}
+.obs{border-left:3px solid var(--acc2);padding:2px 12px;margin:10px 0}.hyp{border-left:3px solid var(--acc);padding:2px 12px;margin:10px 0}
+</style>
+<div class="w">
+<h1>Estruturas emergentes a partir de regras locais</h1>
+<p class="mut">Catálogo de 8 estruturas de nível superior + 2 protótipos funcionais. Cada entrada: regra mínima, aparência, referência. Marcado como <b>observado</b> o que rodou aqui; o resto é <b>hipótese</b>.</p>
+<nav><button class="on" data-t="cat">Catálogo</button><button data-t="p1">Protótipo 1 · Rede physarum</button><button data-t="p2">Protótipo 2 · Biofilme e ciclo de vida</button></nav>
+
+<section id="cat"><div class="grid">
+<div class="item"><h3>1. Rede filamentosa (physarum) <span class="tag pick">protótipo 1</span></h3>
+<p><b>Regra mínima:</b> cada agente deposita trilha, sente a trilha em 3 pontos à frente (esq/centro/dir), vira para o maior valor. A trilha difunde e evapora. Comida emite trilha fixa.</p>
+<p><b>Visual:</b> massa difusa que se afina em veias brilhantes ligando as fontes de comida; ramos redundantes somem e os curtos engrossam.</p>
+<p><b>Referência:</b> Jones 2010 (agentes physarum); Tero et al. 2010 (rede de Tóquio reproduzida por Physarum polycephalum); Sage Jenson.</p></div>
+<div class="item"><h3>2. Biofilme com ciclo de vida <span class="tag pick">protótipo 2</span></h3>
+<p><b>Regra mínima:</b> célula nadadora faz corrida e giro (run-and-tumble) subindo gradiente de comida. Encostou em parede ou em célula fixa, gruda e vira fixa. Fixa come, divide para vizinho livre e emite sinal (quorum). Sinal alto + comida baixa: vira esporo e se dispersa. Esporo dorme até sentir comida e volta a nadar.</p>
+<p><b>Visual:</b> crosta que cresce das paredes para dentro, com bordas rugosas e fingers; nuvem de esporos soltos quando a crosta esgota o meio; nova crosta em outro lugar.</p>
+<p><b>Referência:</b> Bacillus subtilis biofilm (Vlamakis 2013); quorum sensing (Miller &amp; Bassler 2001); instabilidade de dedos de Eden/DLA.</p></div>
+<div class="item"><h3>3. Colônia com divisão de trabalho</h3>
+<p><b>Regra mínima:</b> mesma célula; estado (A produtor de matriz, B móvel, C esporo) decidido pela concentração local de dois sinais (um de dentro, outro de fora). Sem sinal central.</p>
+<p><b>Visual:</b> anéis concêntricos de cores diferentes: miolo esporos, anel de matriz, borda móvel.</p>
+<p><b>Ref.:</b> Volvox/Dictyostelium; padrões de Turing (Gray-Scott).</p></div>
+<div class="item"><h3>4. Multicelular nadador com onda de contração</h3>
+<p><b>Regra mínima:</b> cadeia de células ligadas por molas; cada uma tem oscilador de fase e acopla a fase com vizinhas da cadeia (Kuramoto) com atraso. Contrai a mola conforme a fase.</p>
+<p><b>Visual:</b> fita ou lagarta que ondula; direção da onda decide o sentido do nado.</p>
+<p><b>Ref.:</b> Hydra e medusas; nematódeo C. elegans; ALIEN (músculos). O Mat já achou essa trilha de ligações dispersiva, então só entra como estrutura final.</p></div>
+<div class="item"><h3>5. Simbiose: estrutura dentro da outra</h3>
+<p><b>Regra mínima:</b> célula pequena é engolida (contida pela membrana) e, se o benefício energético for positivo para ambas, ganha herança conjunta: ao dividir, o hóspede vai junto.</p>
+<p><b>Visual:</b> célula grande com um ponto brilhante rastreando o centro; ambos dividem juntos.</p>
+<p><b>Ref.:</b> endossimbiose (mitocôndria), Lynn Margulis.</p></div>
+<div class="item"><h3>6. Predador que envolve a presa</h3>
+<p><b>Regra mínima:</b> predador tem atração assimétrica pela presa e repulsão fraca de si; várias membranas predadoras se espalham pela superfície da presa em vez de empilhar.</p>
+<p><b>Visual:</b> cápsula que cerca e digere, vira vacúolo com resíduo.</p>
+<p><b>Ref.:</b> fagocitose; particle-life com matriz de forças assimétrica (Jeffrey Ventrella, Clusters).</p></div>
+<div class="item"><h3>7. Esporos e dispersão</h3>
+<p><b>Regra mínima:</b> estado dormente: sem metabolismo, leve, empurrado por corrente e difusão; acorda quando comida local passa limiar. Já está dentro do protótipo 2.</p>
+<p><b>Ref.:</b> Bacillus, fungos; "seed bank" em ecologia.</p></div>
+<div class="item"><h3>8. Fungo micélio com frutificação</h3>
+<p><b>Regra mínima:</b> physarum (1) como fase vegetativa; quando a densidade de trilha em um ponto passa de um limiar, nasce um corpo de frutificação (bolha) que solta esporos (7).</p>
+<p><b>Visual:</b> teia dourada com cogumelinhos brilhando nos nós.</p>
+<p><b>Ref.:</b> Dictyostelium (agregação por AMPc); micélio de fungos.</p></div>
+</div>
+<h2>Observado e hipótese</h2><div class="obs"><b>Observado (rodado em headless, Chromium):</b>
+<p>• Physarum: 30 mil agentes saindo de um disco, sem desenho prévio, formam em ~600 passos uma rede com laço fechado ligando 7 dos 9 pontos de comida, mais ramos curtos que terminam em cada fonte. Com trilha forte demais (primeira versão) todos os agentes entraram em órbita num anel e a rede não surgiu: o ajuste que importa é depósito baixo (.07) contra comida forte (3).</p>
+<p>• Biofilme: crostas semicirculares nascem nos poros de comida e param de crescer quando a comida chega no limite (equilíbrio, não explosão). Quando o par de poros ativos muda, a crosta velha esgota, sporula e os esporos se espalham pelo prato; nova crosta nasce nos poros ativos. O ciclo móvel, fixa, esporo, móvel funcionou de ponta a ponta.</p>
+<p>• Custo: P1 ~30 mil agentes em JS puro roda em tempo real; P2 foi testado ~5000 passos sem erro.</p></div>
+<div class="hyp"><b>Hipótese, não testada:</b> (a) o mesmo mecanismo funciona com 500 mil partículas na GPU, mas o campo de trilha precisaria de difusão em textura; (b) a rede physarum pode ligar as estruturas do motor (coletor alimenta ribossomo) se a trilha for o campo químico dele; (c) o limiar de quorum no P2 ainda não foi variado sistematicamente, só o valor padrão; (d) fingers de borda no biofilme (como Bacillus real) pedem comida mais escassa e difusão mais lenta, só vi crostas lisas aqui.</div>
+<div class="hyp"><b>Recomendação para juntar:</b> começar por (7) esporos/dormência e (2) fase fixa, porque só precisam de um byte de estado por partícula e de um campo de sinal. Physarum (1) vem depois, como dado visual extra do campo químico.</div>
+</section>
+
+<section id="p1" hidden>
+<p>Física: ~40 mil agentes em grade 320². Pontos amarelos = comida. Clique: nova comida. Shift+clique: apagar trilha. <b>Observe:</b> as veias se formam sozinhas entre as fontes.</p>
+<canvas id="c1" width="320" height="320"></canvas>
+<div class="ctl"><label>sensor <input type="range" id="p1sd" min="4" max="24" value="9"></label><label>giro <input type="range" id="p1tu" min="10" max="90" value="45"></label><label>evaporação <input type="range" id="p1ev" min="1" max="15" value="8"></label><button id="p1rs">reiniciar</button><span id="st1"></span></div>
+<div class="hyp"><b>Hipótese para o motor:</b> trilha pode ser o campo químico que já existe lá; agentes = partículas-hifa. Ramos que se afinam equivalem a correntes de 1 partícula do Fraser.</div>
+</section>
+
+<section id="p2" hidden>
+<p>Anel de parede com 5 poros de comida; dois ficam ativos e o par muda a cada ~700 passos (a comida migra). Azul = nadadoras, dourado = fixas (crosta), branco = esporos dormentes, verde = comida, magenta fraco = sinal. Clique: injetar comida. Shift+clique: soltar nadadoras.</p>
+<canvas id="c2" width="300" height="300"></canvas>
+<div class="ctl"><label>comida <input type="range" id="p2fd" min="1" max="80" value="50"></label><label>quorum <input type="range" id="p2q" min="1" max="30" value="12"></label><button id="p2rs">reiniciar</button><span id="st2"></span></div>
+<div class="hyp"><b>Hipótese:</b> os 3 estados são só um byte por partícula; a transição é a mesma troca de "tipo" que o motor já faz para ribossomo/membrana.</div>
+</section>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));['cat','p1','p2'].forEach(t=>$(t).hidden=t!==b.dataset.t);cur=b.dataset.t});
+let cur='cat';
+const rnd=Math.random,TAU=Math.PI*2;
+/* ---------- P1 physarum ---------- */
+const P1={W:320,H:320,N:30000};
+(function(){
+const {W,H,N}=P1,c=$('c1'),g=c.getContext('2d'),img=g.createImageData(W,H);
+let tr=new Float32Array(W*H),tm=new Float32Array(W*H),food=new Float32Array(W*H);
+let ax,ay,ah;
+function reset(){tr.fill(0);food.fill(0);ax=new Float32Array(N);ay=new Float32Array(N);ah=new Float32Array(N);
+ for(let i=0;i<N;i++){const a=rnd()*TAU,r=Math.sqrt(rnd())*150;ax[i]=W/2+Math.cos(a)*r;ay[i]=H/2+Math.sin(a)*r;ah[i]=a+Math.PI}
+ for(let k=0;k<9;k++){const a=k/9*TAU+.3,r=95+rnd()*20;addFood(W/2+Math.cos(a)*r,H/2+Math.sin(a)*r)}}
+function addFood(x,y){for(let j=-4;j<=4;j++)for(let i=-4;i<=4;i++)if(i*i+j*j<=16){const X=(x+i)|0,Y=(y+j)|0;if(X>=0&&Y>=0&&X<W&&Y<H)food[Y*W+X]=1}}
+c.addEventListener('pointerdown',e=>{const r=c.getBoundingClientRect(),x=(e.clientX-r.left)/r.width*W,y=(e.clientY-r.top)/r.height*H;
+ if(e.shiftKey){for(let j=-12;j<=12;j++)for(let i=-12;i<=12;i++){const X=(x+i)|0,Y=(y+j)|0;if(X>=0&&Y>=0&&X<W&&Y<H){tr[Y*W+X]=0;food[Y*W+X]=0}}}else addFood(x,y)});
+function samp(x,y){x=(x+W)%W;y=(y+H)%H;return tr[(y|0)*W+(x|0)]}
+function step(){
+ const sd=+$('p1sd').value,tu=+$('p1tu').value*Math.PI/180,ev=1-$('p1ev').value/100,sa=.78;
+ for(let i=0;i<N;i++){const x=ax[i],y=ay[i],h=ah[i];
+  const f=samp(x+Math.cos(h)*sd,y+Math.sin(h)*sd),l=samp(x+Math.cos(h-sa)*sd,y+Math.sin(h-sa)*sd),r=samp(x+Math.cos(h+sa)*sd,y+Math.sin(h+sa)*sd);
+  let nh=h;if(f>l&&f>r){}else if(f<l&&f<r)nh+=(rnd()<.5?-1:1)*tu;else if(l>r)nh-=tu;else if(r>l)nh+=tu;
+  nh+=(rnd()-.5)*.1;let nx=x+Math.cos(nh)*1.2,ny=y+Math.sin(nh)*1.2;
+  if(nx<1||nx>=W-1||ny<1||ny>=H-1){nx=Math.min(W-2,Math.max(1,nx));ny=Math.min(H-2,Math.max(1,ny));nh=rnd()*TAU}
+  ax[i]=nx;ay[i]=ny;ah[i]=nh;tr[(ny|0)*W+(nx|0)]+=.07}
+ for(let k=0;k<W*H;k++)if(food[k])tr[k]=Math.max(tr[k],3);
+ for(let y=0;y<H;y++){const y0=((y-1+H)%H)*W,y1=y*W,y2=((y+1)%H)*W;
+  for(let x=0;x<W;x++){const xl=(x-1+W)%W,xr=(x+1)%W;
+   const s=tr[y0+xl]+tr[y0+x]+tr[y0+xr]+tr[y1+xl]+tr[y1+x]+tr[y1+xr]+tr[y2+xl]+tr[y2+x]+tr[y2+xr];
+   tm[y1+x]=(tr[y1+x]*.5+s/9*.5)*ev}}
+ const t=tr;tr=tm;tm=t}
+function draw(){const d=img.data;for(let k=0;k<W*H;k++){let v=Math.min(1,Math.log(1+tr[k]*4)*.5);const o=k*4;
+  if(food[k]){d[o]=255;d[o+1]=230;d[o+2]=90}else{d[o]=255*Math.min(1,v*1.6);d[o+1]=170*v*v+60*v;d[o+2]=40*v+30*v*v}d[o+3]=255}
+ g.putImageData(img,0,0)}
+let fr=0;window.P1agents=()=>{const o=[];for(let i=0;i<N;i+=400)o.push([ax[i]|0,ay[i]|0,ah[i].toFixed(1)]);return o};window.P1stats=()=>{let s=0,hi=0;for(let k=0;k<W*H;k++){s+=tr[k];if(tr[k]>2)hi++}return{mass:s|0,bright:hi}};
+window.tick1=()=>{step();draw();fr++;if(fr%30==0)$('st1').textContent='passo '+fr+' · pixels de veia '+P1stats().bright};
+$('p1rs').onclick=()=>{reset();fr=0};reset();
+})();
+/* ---------- P2 biofilm ---------- */
+const P2={};
+(function(){
+const W=300,H=300,c=$('c2'),g=c.getContext('2d'),img=g.createImageData(W,H);
+const wall=new Uint8Array(W*H),S=new Uint8Array(W*H),sig=new Float32Array(W*H),food=new Float32Array(W*H),en=new Float32Array(W*H);
+let fb=new Float32Array(W*H),sb=new Float32Array(W*H);
+let ag=[];let tickN=0;
+const CX=W/2,CY=H/2,R=140;
+const vents=[];
+function reset(){wall.fill(0);S.fill(0);sig.fill(0);food.fill(0);en.fill(0);ag=[];tickN=0;vents.length=0;
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){const d=Math.hypot(x-CX,y-CY);if(d>R)wall[y*W+x]=1}
+ for(let k=0;k<5;k++){const a=k/5*TAU+.4,d=R-3;vents.push([CX+Math.cos(a)*d,CY+Math.sin(a)*d])}
+ for(let k=0;k<4;k++){const a=rnd()*TAU,d=30+rnd()*70,ox=CX+Math.cos(a)*d,oy=CY+Math.sin(a)*d,r=7+rnd()*6;
+  for(let y=-14;y<=14;y++)for(let x=-14;x<=14;x++)if(x*x+y*y<=r*r)wall[((oy+y)|0)*W+((ox+x)|0)]=1}
+ for(let i=0;i<150;i++)spawn(1)}
+function spawn(state,x,y){if(x===undefined){let t=0;do{x=20+rnd()*(W-40);y=20+rnd()*(H-40);t++}while(wall[(y|0)*W+(x|0)]&&t<50)}
+ ag.push({x,y,a:rnd()*TAU,s:state,e:1,run:0})}
+c.addEventListener('pointerdown',e=>{const r=c.getBoundingClientRect(),x=(e.clientX-r.left)/r.width*W,y=(e.clientY-r.top)/r.height*H;
+ if(e.shiftKey){for(let i=0;i<40;i++)spawn(1,x+rnd()*6-3,y+rnd()*6-3)}else for(let j=-6;j<=6;j++)for(let i=-6;i<=6;i++){const X=(x+i)|0,Y=(y+j)|0;if(X>=0&&Y>=0&&X<W&&Y<H&&!wall[Y*W+X])food[Y*W+X]+=2}});
+const nb=[[1,0],[-1,0],[0,1],[0,-1]];
+function step(){
+ const fd=$('p2fd').value/100,Q=$('p2q').value/10;tickN++;
+ // fontes de comida e difusão
+ for(let vi=0;vi<vents.length;vi++){const v=vents[vi];if(((vi+Math.floor(tickN/700))%5)>1)continue;for(let j=-2;j<=2;j++)for(let i=-2;i<=2;i++){const X=(v[0]+i)|0,Y=(v[1]+j)|0;if(!wall[Y*W+X])food[Y*W+X]+=fd}}
+ for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const k=y*W+x;if(wall[k]){fb[k]=0;sb[k]=0;continue}
+  let f=0,s=0,n=0;for(const [dx,dy] of nb){const q=k+dy*W+dx;if(!wall[q]){f+=food[q];s+=sig[q];n++}}
+  fb[k]=food[k]+.9*(n?f/n-food[k]:0);sb[k]=sig[k]+.5*(n?s/n-sig[k]:0)}
+ for(let k=0;k<W*H;k++){food[k]=Math.min(8,fb[k])*.9995;sig[k]=sb[k]*.985}
+ // células fixas
+ for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const k=y*W+x;if(S[k]!==1)continue;
+  const eat=Math.min(food[k],.05);food[k]-=eat;en[k]+=eat*1.2-.006;sig[k]+=.03;
+  if(en[k]<0){S[k]=0;en[k]=0;food[k]+=.3;continue}
+  const starving=food[k]<.1&&sig[k]>Q;
+  if(starving&&rnd()<.01){S[k]=0;en[k]=0;spawn(2,x,y);ag[ag.length-1].a=Math.atan2(CY-y,CX-x)+(rnd()-.5)*1.2;continue}
+  if(en[k]>1.2){const d=nb[(rnd()*4)|0],q=k+d[1]*W+d[0];if(!wall[q]&&!S[q]){S[q]=1;en[q]=.5;en[k]-=.6}}}
+ // agentes
+ for(let i=ag.length-1;i>=0;i--){const a=ag[i],k=(a.y|0)*W+(a.x|0);
+  if(a.s===1){ // nadadora
+   const gx=food[k+1]-food[k-1],gy=food[k+W]-food[k-W];const ga=Math.atan2(gy,gx);
+   a.run--;if(a.run<=0){a.run=5+rnd()*15;const gm=Math.hypot(gx,gy);a.a=gm>.01&&rnd()<.6?ga+(rnd()-.5)*.8:rnd()*TAU}
+   const nx=a.x+Math.cos(a.a)*1.1,ny=a.y+Math.sin(a.a)*1.1,nk=(ny|0)*W+(nx|0);
+   let touch=wall[nk]||S[nk]===1;
+   if(touch){ if(food[k]>.05&&rnd()<.5){a.x=a.x;S[k]=1;en[k]=a.e*.6+.5;ag.splice(i,1);continue} a.a=rnd()*TAU;a.run=3}
+   else{a.x=nx;a.y=ny}
+   const e=Math.min(food[k],.03);food[k]-=e;a.e+=e*1.2-.004;if(a.e<0){ag.splice(i,1);continue}
+   if(a.e>2.2){a.e=1;ag.push({x:a.x,y:a.y,a:rnd()*TAU,s:1,e:1,run:0})}
+  }else{ // esporo: deriva e acorda com comida
+   a.a+=(rnd()-.5)*.5;let nx=a.x+Math.cos(a.a)*.7,ny=a.y+Math.sin(a.a)*.7;
+   if(wall[(ny|0)*W+(nx|0)]){a.a=Math.atan2(CY-a.y,CX-a.x)+(rnd()-.5)*1.5}else{a.x=nx;a.y=ny}
+   const kk=(a.y|0)*W+(a.x|0);
+   a.e+=.0; if(food[kk]>.3&&rnd()<.2){a.s=1;a.e=1}
+   if(ag.length>1800&&rnd()<.02){ag.splice(i,1)}}
+ }
+}
+function draw(){const d=img.data;for(let k=0;k<W*H;k++){const o=k*4;let r=6,gg=8,b=14;
+  if(wall[k]){r=40;gg=44;b=56}else{const f=Math.min(1,food[k]*.5);gg+=90*f;r+=10*f;b+=20*f;const s=Math.min(1,sig[k]*.5);r+=110*s;b+=90*s;
+   if(S[k]===1){const e=Math.min(1,en[k]);r=200+55*e;gg=140+60*e;b=40}}
+  d[o]=r;d[o+1]=gg;d[o+2]=b;d[o+3]=255}
+ for(const a of ag){const o=((a.y|0)*W+(a.x|0))*4;if(a.s===1){d[o]=70;d[o+1]=170;d[o+2]=255}else{d[o]=255;d[o+1]=255;d[o+2]=255}}
+ g.putImageData(img,0,0)}
+P2.stats=()=>{let fixed=0;for(let k=0;k<W*H;k++)if(S[k]===1)fixed++;return{fixed,swim:ag.filter(a=>a.s===1).length,spore:ag.filter(a=>a.s===2).length,t:tickN}};
+window.tick2=()=>{step();draw();if(tickN%30==0){const s=P2.stats();$('st2').textContent=`t ${s.t} · fixas ${s.fixed} · nadadoras ${s.swim} · esporos ${s.spore}`}};
+$('p2rs').onclick=reset;reset();
+})();
+function loop(){if(cur==='p1'){tick1()}if(cur==='p2'){tick2();tick2()}requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+</script>
+
+</body></html>

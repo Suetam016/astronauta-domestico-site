@@ -1,0 +1,428 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1"><style>:root{color-scheme:light}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Neuroevolução de Colônias</title>
+<style>
+:root{--bg:#05070a;--panel:rgba(14,18,24,.86);--fg:#dfe6ee;--mut:#8b97a6;--acc:#7fe0c4;--warn:#ffb36b;--line:rgba(255,255,255,.09)}
+@media (prefers-color-scheme: light){:root:not([data-theme="dark"]){--bg:#05070a;--panel:rgba(14,18,24,.86);--fg:#dfe6ee;--mut:#8b97a6}}
+:root[data-theme="light"]{--bg:#05070a}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:13px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;overflow:hidden}
+#wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+canvas{display:block;max-width:100vw;max-height:100vh;aspect-ratio:1;width:min(100vw,100vh);cursor:crosshair}
+.panel{position:fixed;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;backdrop-filter:blur(6px)}
+#hud{top:12px;left:12px;width:250px}
+#info{top:12px;right:12px;width:270px;display:none}
+#res{bottom:56px;left:12px;right:12px;max-width:640px;display:none;max-height:60vh;overflow:auto}
+h1{font-size:14px;margin:0 0 6px;font-weight:600;letter-spacing:.2px}
+h2{font-size:12px;margin:10px 0 4px;color:var(--mut);font-weight:600;text-transform:uppercase;letter-spacing:.6px}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
+button{background:rgba(255,255,255,.06);color:var(--fg);border:1px solid var(--line);border-radius:7px;padding:5px 9px;font:inherit;cursor:pointer}
+button.on{background:var(--acc);color:#04120d;border-color:var(--acc)}
+button:hover{border-color:rgba(255,255,255,.3)}
+.k{display:grid;grid-template-columns:1fr auto;gap:2px 10px;font-variant-numeric:tabular-nums}
+.k span:nth-child(odd){color:var(--mut)}
+.small{color:var(--mut);font-size:11.5px}
+.bar{height:8px;border-radius:4px;background:var(--acc)}
+.bar.off{background:#8a93a3}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{padding:3px 6px;text-align:right;border-bottom:1px solid var(--line)}td:first-child,th:first-child{text-align:left}
+#tog{position:fixed;bottom:12px;right:12px}
+#hud h1{cursor:pointer}#hud h1::after{content:' ▾';color:var(--mut)}#hud.min>*:not(h1){display:none}#hud.min h1{margin:0}#hud.min h1::after{content:' ▸'}
+@media (max-width:700px){#hud{width:auto;right:12px;font-size:12px}#info{top:auto;bottom:60px;left:12px;width:auto}}
+</style></head><body>
+<div id="wrap"><canvas id="c" width="1000" height="1000"></canvas></div>
+<div id="hud" class="panel">
+  <h1 onclick="hud.classList.toggle('min')">Colônias com cérebro que evolui</h1>
+  <div class="small">Cada cor é uma colônia. Ela carrega uma rede neural pequena (10→6→8) que cada partícula roda com o que sente ao redor. A rede só muda por mutação quando a colônia se divide.</div>
+  <h2>Seleção</h2>
+  <div class="row"><button id="selOn" class="on">Ligada</button><button id="selOff">Desligada</button><button id="reset">Nova semente</button></div>
+  <div class="small" id="selTxt">Energia decide quem vive, cresce e se divide.</div>
+  <h2>Velocidade</h2>
+  <div class="row" id="spd"></div>
+  <h2>Agora</h2>
+  <div class="k" id="live"></div>
+  <div class="small" style="margin-top:6px">Clique numa colônia para ver a ficha dela. Arraste com o botão direito (ou Shift) para apagar.</div>
+</div>
+<div id="info" class="panel"></div>
+<div id="res" class="panel"></div>
+<button id="tog">Resultado do experimento</button>
+<script>
+// Neuroevolução por colônia — núcleo da simulação (roda no Node e no navegador)
+// Cada colônia tem UM genoma (rede 10→6→8). Cada partícula avalia essa mesma rede
+// com seus sensores locais, então partes diferentes do corpo podem se comportar diferente.
+// Sem gradiente: a rede só muda por mutação na fissão; seleção = energia decide quem vive/cresce.
+(function (root) {
+'use strict';
+const IN = 10, HID = 6, OUT = 8;
+const NW = IN * HID + HID + HID * OUT + OUT; // 122 pesos
+const NG = NW + 2; // + tamanho de fissão + matiz
+
+function rng(seed) { let s = seed >>> 0 || 1; return () => { s ^= s << 13; s >>>= 0; s ^= s >> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }; }
+
+function createSim(opt) {
+  opt = Object.assign({ N: 4000, seed: 1, selection: true, W: 1000, founders: 14, turnover: 0.0012 }, opt || {});
+  const R = rng(opt.seed);
+  const gauss = () => { let u = R() || 1e-9, v = R(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(6.2831853 * v); };
+  const N = opt.N, W = opt.W, CX = W / 2, CY = W / 2, DISH = W * 0.47;
+  const RI = 10, REST = 4;
+  // partículas
+  const px = new Float32Array(N), py = new Float32Array(N), vx = new Float32Array(N), vy = new Float32Array(N);
+  const en = new Float32Array(N), ph = new Float32Array(N), col = new Int32Array(N).fill(-1);
+  const alive = new Uint8Array(N);
+  const oAdh = new Float32Array(N), oRest = new Float32Array(N), oAmp = new Float32Array(N), oFreq = new Float32Array(N);
+  const oChem = new Float32Array(N), oEmit = new Float32Array(N), oAggr = new Float32Array(N), oHue = new Float32Array(N);
+  const nSame = new Float32Array(N), nStr = new Float32Array(N);
+  const free = []; for (let i = N - 1; i >= 0; i--) free.push(i);
+  // grades de comida (F) e sinal (S)
+  const G = 100, CELL = W / G; const F = new Float32Array(G * G), S = new Float32Array(G * G), S2 = new Float32Array(G * G), CAP = new Float32Array(G * G);
+  const patches = []; for (let k = 0; k < 6; k++) patches.push({ a: R() * 6.28, r: DISH * (0.2 + 0.6 * R()), w: 0.04 + 0.05 * R(), s: 60 + 60 * R(), amp: 0.6 + 0.4 * R(), ph: R() * 6.28 });
+  // hash espacial
+  const HG = Math.ceil(W / RI), hHead = new Int32Array(HG * HG), hNext = new Int32Array(N);
+  // colônias
+  let colonies = new Map(); let nextCol = 0; let tick = 0;
+  const stats = { births: 0, deaths: 0, fissions: 0, immigrants: 0, eaten: 0 };
+
+  function randomGenome() {
+    const g = new Float32Array(NG);
+    for (let i = 0; i < NW; i++) g[i] = gauss() * 0.7;
+    // instinto mínimo: um pouco de adesão e de procurar comida (senão nada cresce)
+    const ob = IN * HID + HID + HID * OUT; g[ob + 0] += 1.0; g[ob + 4] += 0.6;
+    g[NW] = 30 + R() * 90; g[NW + 1] = R();
+    return g;
+  }
+  function mutate(g) {
+    const c = new Float32Array(g);
+    for (let i = 0; i < NW; i++) if (R() < 0.15) c[i] += gauss() * 0.35;
+    c[NW] = Math.min(300, Math.max(20, c[NW] * (1 + gauss() * 0.15)));
+    c[NW + 1] = (c[NW + 1] + gauss() * 0.04 + 1) % 1;
+    return c;
+  }
+  function newColony(genome, parent) {
+    const id = nextCol++;
+    const c = { id, g: genome, n: 0, cx: 0, cy: 0, rad: 10, born: tick, parent: parent == null ? -1 : parent, lineage: parent == null ? id : colonies.get(parent)?.lineage ?? id,
+      gen: parent == null ? 0 : (colonies.get(parent)?.gen ?? 0) + 1, e: 0 };
+    if (parent != null) c.team = colonies.get(parent)?.team; colonies.set(id, c); return c;
+  }
+  function spawn(x, y, c, e) {
+    if (!free.length) return -1; const i = free.pop();
+    px[i] = x; py[i] = y; vx[i] = vy[i] = 0; en[i] = e; ph[i] = R() * 6.28; col[i] = c; alive[i] = 1;
+    oAdh[i] = 0.03; oRest[i] = 1; oAmp[i] = 0; oFreq[i] = 0.05; oChem[i] = 0; oEmit[i] = 0; oAggr[i] = 0; oHue[i] = 0;
+    return i;
+  }
+  function kill(i, food) {
+    if (!alive[i]) return; alive[i] = 0; free.push(i); stats.deaths++;
+    if (food) { const gi = gidx(px[i], py[i]); F[gi] = Math.min(2, F[gi] + 0.4); }
+    col[i] = -1;
+  }
+  const gidx = (x, y) => { let gx = (x / CELL) | 0, gy = (y / CELL) | 0; gx = gx < 0 ? 0 : gx >= G ? G - 1 : gx; gy = gy < 0 ? 0 : gy >= G ? G - 1 : gy; return gy * G + gx; };
+  function seedColony(genome, x, y, n) {
+    const c = newColony(genome || randomGenome(), null);
+    for (let k = 0; k < n; k++) spawn(x + gauss() * 6, y + gauss() * 6, c.id, 0.5);
+    return c;
+  }
+  function randInDish(m) { const a = R() * 6.283, r = Math.sqrt(R()) * (DISH - m); return [CX + Math.cos(a) * r, CY + Math.sin(a) * r]; }
+  if (opt.genomes) opt.genomes.forEach((g, k) => { const [x, y] = randInDish(60); const c = seedColony(Float32Array.from(g.g), x, y, 30); c.team = g.team; c.lineage = 'T' + g.team; });
+  else for (let k = 0; k < opt.founders; k++) { const [x, y] = randInDish(60); seedColony(null, x, y, 30); }
+
+  function updateCap() {
+    const t = tick / 60;
+    CAP.fill(0);
+    for (const p of patches) {
+      const a = p.a + t / p.s, x = CX + Math.cos(a) * p.r, y = CY + Math.sin(a * 1.3 + p.ph) * p.r * 0.8;
+      const w = p.w * W, amp = p.amp * (0.6 + 0.4 * Math.sin(t / 23 + p.ph));
+      const g0x = Math.max(0, ((x - 3 * w) / CELL) | 0), g1x = Math.min(G - 1, ((x + 3 * w) / CELL) | 0);
+      const g0y = Math.max(0, ((y - 3 * w) / CELL) | 0), g1y = Math.min(G - 1, ((y + 3 * w) / CELL) | 0);
+      for (let gy = g0y; gy <= g1y; gy++) for (let gx = g0x; gx <= g1x; gx++) {
+        const dx = (gx + .5) * CELL - x, dy = (gy + .5) * CELL - y; CAP[gy * G + gx] += amp * Math.exp(-(dx * dx + dy * dy) / (2 * w * w));
+      }
+    }
+  }
+  function fields() {
+    for (let i = 0; i < G * G; i++) { const c = Math.min(1, CAP[i]); if (F[i] < c) F[i] += 0.012 * (c - F[i]) + 0.0004; else F[i] -= 0.002 * (F[i] - c); }
+    // sinal: difunde e decai
+    for (let y = 1; y < G - 1; y++) for (let x = 1; x < G - 1; x++) { const i = y * G + x; S2[i] = (S[i] * 4 + S[i - 1] + S[i + 1] + S[i - G] + S[i + G]) * 0.125 * 0.97; }
+    S.set(S2);
+  }
+
+  function colonyStats() {
+    for (const c of colonies.values()) { c.n = 0; c.sx = 0; c.sy = 0; c.e = 0; c.sxx = 0; c.syy = 0; c.sxy = 0; c.vx = 0; c.vy = 0; c.am = 0; c.sr = 0; }
+    for (let i = 0; i < N; i++) if (alive[i]) { const c = colonies.get(col[i]); c.n++; c.sx += px[i]; c.sy += py[i]; c.e += en[i]; c.vx += vx[i]; c.vy += vy[i]; }
+    for (const c of colonies.values()) if (c.n) { c.cx = c.sx / c.n; c.cy = c.sy / c.n; c.vx /= c.n; c.vy /= c.n; }
+    for (let i = 0; i < N; i++) if (alive[i]) { const c = colonies.get(col[i]); const dx = px[i] - c.cx, dy = py[i] - c.cy; c.sxx += dx * dx; c.syy += dy * dy; c.sxy += dx * dy; const r = Math.sqrt(dx * dx + dy * dy); c.sr += r; c.am += dx * (vy[i] - c.vy) - dy * (vx[i] - c.vx); }
+    for (const [id, c] of colonies) {
+      if (c.n === 0) { colonies.delete(id); continue; }
+      c.rad = Math.sqrt((c.sxx + c.syy) / c.n) + 1; c.meanR = c.sr / c.n;
+    }
+  }
+
+  const hIn = new Float32Array(IN), hH = new Float32Array(HID);
+  function brain(i, c) {
+    const g = c.g; const gi = gidx(px[i], py[i]);
+    const gx = gi % G, gy = (gi / G) | 0;
+    const fl = F[gy * G + Math.max(0, gx - 1)], fr = F[gy * G + Math.min(G - 1, gx + 1)], fu = F[Math.max(0, gy - 1) * G + gx], fd = F[Math.min(G - 1, gy + 1) * G + gx];
+    const dx = px[i] - CX, dy = py[i] - CY, wd = DISH - Math.sqrt(dx * dx + dy * dy);
+    hIn[0] = F[gi]; hIn[1] = Math.min(1, Math.hypot(fr - fl, fd - fu) * 4); hIn[2] = Math.min(1, S[gi]); hIn[3] = wd < 40 ? 1 - wd / 40 : 0;
+    hIn[4] = nSame[i] / 8; hIn[5] = Math.min(1, nStr[i] / 4); hIn[6] = Math.min(1.5, en[i]);
+    hIn[7] = Math.min(2, Math.hypot(px[i] - c.cx, py[i] - c.cy) / (c.rad * 1.2)); hIn[8] = Math.sin(ph[i]); hIn[9] = 1;
+    let o = 0;
+    for (let h = 0; h < HID; h++) { let s = 0; for (let k = 0; k < IN; k++) s += g[o + h * IN + k] * hIn[k]; hH[h] = s; }
+    o += IN * HID; for (let h = 0; h < HID; h++) hH[h] = Math.tanh(hH[h] + g[o + h]); o += HID;
+    const ob = o + HID * OUT; const out = (k) => { let s = g[ob + k]; for (let h = 0; h < HID; h++) s += g[o + k * HID + h] * hH[h]; return s; };
+    const sg = (v) => 1 / (1 + Math.exp(-v));
+    oAdh[i] = 0.04 + sg(out(0)) * 0.3; oRest[i] = 0.9 + 0.8 * sg(out(1)); oAmp[i] = Math.tanh(out(2)) * 0.45; oFreq[i] = 0.01 + 0.12 * sg(out(3));
+    oChem[i] = Math.tanh(out(4)); oEmit[i] = Math.max(0, Math.tanh(out(5))); oAggr[i] = sg(out(6) - 1.5); oHue[i] = Math.tanh(out(7)) * 0.12;
+  }
+
+  function step() {
+    tick++;
+    if (tick % 30 === 1) updateCap();
+    if (tick % 2 === 0) fields();
+    if (tick % 10 === 1) colonyStats();
+    // hash
+    hHead.fill(-1);
+    for (let i = 0; i < N; i++) if (alive[i]) { const h = ((py[i] / RI) | 0) * HG + ((px[i] / RI) | 0); hNext[i] = hHead[h]; hHead[h] = i; }
+    const sel = opt.selection;
+    for (let i = 0; i < N; i++) {
+      if (!alive[i]) continue;
+      const ci = col[i]; const c = colonies.get(ci);
+      if ((i + tick) % 4 === 0) brain(i, c);
+      const xi = px[i], yi = py[i]; let fx = 0, fy = 0, ns = 0, nt = 0;
+      const rest = REST * oRest[i] * (1 + oAmp[i] * Math.sin(ph[i]));
+      const hx = (xi / RI) | 0, hy = (yi / RI) | 0; let dph = 0;
+      for (let oy = -1; oy <= 1; oy++) { const yy = hy + oy; if (yy < 0 || yy >= HG) continue;
+        for (let ox = -1; ox <= 1; ox++) { const xx = hx + ox; if (xx < 0 || xx >= HG) continue;
+          for (let j = hHead[yy * HG + xx]; j >= 0; j = hNext[j]) { if (j === i) continue;
+            const dx = px[j] - xi, dy = py[j] - yi, d2 = dx * dx + dy * dy; if (d2 > RI * RI || d2 < 1e-6) continue;
+            const d = Math.sqrt(d2), ux = dx / d, uy = dy / d;
+            if (d < 3.2) { const k = (3.2 - d) * 0.5; fx -= ux * k; fy -= uy * k; }
+            if (col[j] === ci) {
+              ns++; const k = (oAdh[i] + oAdh[j]) * 0.5 * (d - rest) * (d > rest ? 1 - 0.7 * d / RI : 1) * 0.5; fx += ux * k; fy += uy * k;
+              dph += Math.sin(ph[j] - ph[i]);
+            } else {
+              nt++; const k = 0.06 * (1 - d / RI); fx -= ux * k; fy -= uy * k;
+              if (sel && oAggr[i] > 0.5 && oAggr[i] > oAggr[j] && en[j] > 0) { const t = 0.004 * oAggr[i]; en[j] -= t; en[i] += t * 0.6; stats.eaten += t; }
+            }
+          } } }
+      nSame[i] = ns; nStr[i] = nt;
+      // quimiotaxia na comida e no sinal
+      const gi = gidx(xi, yi), gx = gi % G, gy = (gi / G) | 0;
+      if (gx > 0 && gx < G - 1 && gy > 0 && gy < G - 1) {
+        fx += (F[gi + 1] - F[gi - 1]) * oChem[i] * 0.6 + (S[gi + 1] - S[gi - 1]) * oEmit[i] * 0.3;
+        fy += (F[gi + G] - F[gi - G]) * oChem[i] * 0.6 + (S[gi + G] - S[gi - G]) * oEmit[i] * 0.3;
+      }
+      vx[i] = vx[i] * 0.8 + fx; vy[i] = vy[i] * 0.8 + fy;
+      const sp = vx[i] * vx[i] + vy[i] * vy[i]; if (sp > 4) { const s = 2 / Math.sqrt(sp); vx[i] *= s; vy[i] *= s; }
+      ph[i] += oFreq[i] + 0.05 * dph / (ns + 1);
+      if (oEmit[i] > 0) S[gi] += oEmit[i] * 0.01;
+      // energia
+      const take = Math.min(F[gi], 0.006); F[gi] -= take;
+      en[i] += take * 0.9 - (0.0012 + 0.0015 * Math.abs(oAmp[i]) + 0.0006 * Math.abs(oChem[i]) + 0.0012 * oEmit[i] + 0.0015 * oAggr[i] + 0.002 * oAdh[i]);
+    }
+    for (let i = 0; i < N; i++) if (alive[i]) {
+      px[i] += vx[i]; py[i] += vy[i];
+      const dx = px[i] - CX, dy = py[i] - CY, d = Math.sqrt(dx * dx + dy * dy);
+      if (d > DISH) { px[i] = CX + dx / d * DISH; py[i] = CY + dy / d * DISH; vx[i] *= -0.3; vy[i] *= -0.3; }
+    }
+    lifeAndDeath();
+    if (tick % 10 === 5) fissions();
+    if (tick % (opt.immig || 1800) === 0 || countAlive() < 150) immigrate();
+    tick;
+  }
+  let aliveCount = 0; function countAlive() { return aliveCount; }
+  function lifeAndDeath() {
+    aliveCount = 0;
+    if (opt.selection) {
+      for (let i = 0; i < N; i++) if (alive[i]) {
+        if (en[i] <= 0) { kill(i, true); continue; }
+        aliveCount++;
+        if (en[i] > 1.0 && free.length) { const a = R() * 6.28; const j = spawn(px[i] + Math.cos(a) * 2, py[i] + Math.sin(a) * 2, col[i], en[i] * 0.5); en[i] *= 0.5; if (j >= 0) { stats.births++; ph[j] = ph[i]; } }
+      }
+    } else {
+      // controle: nascimentos e mortes aleatórios, na mesma taxa média; energia não decide nada
+      const live = []; for (let i = 0; i < N; i++) if (alive[i]) { live.push(i); en[i] = Math.min(1, Math.max(0.05, en[i])); }
+      aliveCount = live.length;
+      const target = opt.targetPop || 2600;
+      let nd = 0, nb = 0; const t = opt.turnover * live.length;
+      nd = Math.floor(t) + (R() < t % 1 ? 1 : 0); nb = nd + (live.length < target ? Math.ceil((target - live.length) * 0.002) : 0);
+      for (let k = 0; k < nd && live.length; k++) { const i = live[(R() * live.length) | 0]; kill(i, true); }
+      for (let k = 0; k < nb && free.length; k++) { const i = live[(R() * live.length) | 0]; if (!alive[i]) continue; const a = R() * 6.28; const j = spawn(px[i] + Math.cos(a) * 2, py[i] + Math.sin(a) * 2, col[i], 0.5); if (j >= 0) { stats.births++; ph[j] = ph[i]; } }
+    }
+  }
+  function fissions() {
+    const groups = new Map();
+    for (let i = 0; i < N; i++) if (alive[i]) { let a = groups.get(col[i]); if (!a) groups.set(col[i], a = []); a.push(i); }
+    for (const [id, idx] of groups) {
+      const c = colonies.get(id); if (!c) continue;
+      if (idx.length < 4 && tick - c.born > 300) { for (const i of idx) kill(i, true); continue; }
+      if (idx.length >= c.g[NW]) {
+        let sx = 0, sy = 0; for (const i of idx) { sx += px[i]; sy += py[i]; } sx /= idx.length; sy /= idx.length;
+        const a = R() * 6.28, nx = Math.cos(a), ny = Math.sin(a);
+        const child = newColony(mutate(c.g), id); stats.fissions++;
+        for (const i of idx) if ((px[i] - sx) * nx + (py[i] - sy) * ny > 0) col[i] = child.id;
+      }
+    }
+  }
+  function immigrate() { if (free.length < 40) return; const [x, y] = randInDish(60); seedColony(null, x, y, 25); stats.immigrants++; }
+
+  return { step, opt, N, W, CX, CY, DISH, G, CELL, px, py, vx, vy, en, ph, col, alive, oHue, oAmp, oAggr, oEmit, oChem, oAdh, F, S, CAP, colonies, stats, NW, IN, HID, OUT,
+    get tick() { return tick; }, get alive() { return aliveCount; }, colonyStats, aliveArr: alive };
+}
+
+// ---------- métricas ----------
+// Morfologia (a cada 1 s): tamanho (3 faixas) × alongamento (3) × oco/anel (3) × camadas de cor (2) = 54 classes
+// Comportamento (janela de 5 s): velocidade, pulsação, giro, predação, quimiotaxia → 3 níveis cada
+function createMeter(sim) {
+  const runs = new Map(); // colônia -> {cls, start}
+  const persistentClasses = new Map(); // cls -> nº de episódios >=30 s
+  const behWin = new Map(); const behCount = new Map();
+  let episodes = 0, obs = 0; const timeline = [];
+  function morph(c, hueSpread) {
+    const n = c.n; const sb = n < 40 ? 0 : n < 150 ? 1 : 2;
+    const a = c.sxx / n, b = c.syy / n, cxy = c.sxy / n; const tr = a + b, det = a * b - cxy * cxy; const disc = Math.sqrt(Math.max(0, tr * tr / 4 - det));
+    const l1 = tr / 2 + disc, l2 = Math.max(1e-3, tr / 2 - disc); const el = Math.sqrt(l1 / l2); const eb = el < 1.5 ? 0 : el < 2.6 ? 1 : 2;
+    const hol = c.meanR / (c.rad + 1e-3); const hb = hol < 0.8 ? 0 : hol < 0.9 ? 1 : 2; // disco cheio ≈ .85 ; anel → 1
+    const lb = hueSpread > 0.05 ? 1 : 0;
+    return sb * 18 + eb * 6 + hb * 2 + lb;
+  }
+  function sample() {
+    sim.colonyStats(); const t = sim.tick / 60;
+    // dispersão de cor interna (camadas: núcleo/casca com cor diferente)
+    const hs = new Map();
+    for (let i = 0; i < sim.N; i++) if (sim.aliveArr[i]) { let h = hs.get(sim.col[i]); if (!h) hs.set(sim.col[i], h = [0, 0, 0, 0, 0]); const v = sim.oHue[i]; h[0]++; h[1] += v; h[2] += v * v; h[3] += Math.abs(sim.oAmp[i]); h[4] += sim.oAggr[i]; }
+    for (const [id, c] of sim.colonies) {
+      if (c.n < 8) continue; obs++; const h = hs.get(id); const m = h[1] / h[0]; const sd = Math.sqrt(Math.max(0, h[2] / h[0] - m * m));
+      const cls = morph(c, sd);
+      let r = runs.get(id);
+      // histerese: uma oscilação de até 3 s não quebra a forma
+      if (r && r.cls !== cls) { r.miss = (r.miss || 0) + 1; if (r.miss > 3) r = null; } else if (r) r.miss = 0;
+      if (!r) { r = { cls, start: t, counted: false, miss: 0 }; runs.set(id, r); }
+      else if (!r.counted && t - r.start >= 30) { r.counted = true; episodes++; persistentClasses.set(cls, (persistentClasses.get(cls) || 0) + 1); }
+      // comportamento
+      let w = behWin.get(id); if (!w) behWin.set(id, w = { t0: t, x0: c.cx, y0: c.cy, rads: [], am: 0, k: 0, aggr: 0, amp: 0, path: 0, lx: c.cx, ly: c.cy });
+      w.rads.push(c.rad); w.am += Math.abs(c.am / c.n); w.k++; w.aggr += h[4] / h[0]; w.amp += h[3] / h[0]; w.path += Math.hypot(c.cx - w.lx, c.cy - w.ly); w.lx = c.cx; w.ly = c.cy;
+      if (t - w.t0 >= 5) {
+        const disp = Math.hypot(c.cx - w.x0, c.cy - w.y0) / (t - w.t0);
+        const rm = w.rads.reduce((a, b) => a + b, 0) / w.rads.length; const rv = Math.sqrt(w.rads.reduce((a, b) => a + (b - rm) * (b - rm), 0) / w.rads.length) / rm;
+        const spin = w.am / w.k; const aggr = w.aggr / w.k; const straight = w.path > 1e-3 ? disp * (t - w.t0) / w.path : 0;
+        const lv = (v, a, b) => v < a ? 0 : v < b ? 1 : 2;
+        const key = [lv(disp, 1.5, 6), lv(rv, 0.03, 0.08), lv(spin, 0.15, 0.5), lv(aggr, 0.25, 0.5), lv(straight, 0.4, 0.75)].join('');
+        behCount.set(key, (behCount.get(key) || 0) + 1);
+        behWin.delete(id);
+      }
+    }
+    for (const id of runs.keys()) if (!sim.colonies.has(id)) runs.delete(id);
+    for (const id of behWin.keys()) if (!sim.colonies.has(id)) behWin.delete(id);
+  }
+  function summary() {
+    const beh = [...behCount.entries()].filter(([, n]) => n >= 3);
+    const tot = beh.reduce((a, [, n]) => a + n, 0); let H = 0; for (const [, n] of beh) { const p = n / tot; H -= p * Math.log(p); }
+    let live = 0, n = 0; for (const c of sim.colonies.values()) if (c.n >= 8) { live++; }
+    return { t: sim.tick / 60, persistentMorphClasses: persistentClasses.size, persistentEpisodes: episodes, behaviors: beh.length, behaviorEntropy: +H.toFixed(2), colonies: live, colonySeconds: obs, alive: sim.alive,
+      maxGen: Math.max(0, ...[...sim.colonies.values()].map(c => c.gen)) };
+  }
+  return { sample, summary, timeline, persistentClasses, behCount };
+}
+
+const api = { createSim, createMeter, IN, HID, OUT, NW };
+if (typeof module !== 'undefined') module.exports = api; else root.NeuroEvo = api;
+})(typeof self !== 'undefined' ? self : this);
+
+</script>
+<script>
+const RESULTS = {"html": "<h1>Resultado do experimento (3 sementes \u00d7 15 min simulados)</h1>\n<h2>1. Disputa direta na mesma placa</h2>\n<div>Coloquei 7 col\u00f4nias evolu\u00eddas COM sele\u00e7\u00e3o contra 7 de outra origem, numa placa nova, por 5 min. Quem tinha part\u00edculas no fim:</div>\n<table><tr><th>Disputa</th><th>Vit\u00f3rias</th></tr><tr><td>Evolu\u00eddas \u00d7 sem sele\u00e7\u00e3o</td><td><b>12 de 12</b> (rival extinto)</td></tr><tr><td>Evolu\u00eddas \u00d7 redes aleat\u00f3rias</td><td><b>12 de 12</b></td></tr><tr><td>Sem sele\u00e7\u00e3o \u00d7 aleat\u00f3rias</td><td>1 \u00d7 2 (3 empates com as duas extintas)</td></tr></table>\n<div class=\"small\">A sele\u00e7\u00e3o produziu compet\u00eancia real, e s\u00f3 ela: sem sele\u00e7\u00e3o as redes ficam t\u00e3o boas quanto sorteadas.</div>\n<h2>2. O que evoluiu</h2>\n<table><tr><th>Tra\u00e7o m\u00e9dio</th><th>Com sele\u00e7\u00e3o</th><th>Sem</th><th>Aleat\u00f3rio</th></tr><tr><td>Agressividade (preda vizinho estranho)</td><td>0.562</td><td>0.172</td><td>0.227</td></tr><tr><td>Segue a comida</td><td>0.467</td><td>0.238</td><td>0.404</td></tr><tr><td>Emite sinal qu\u00edmico</td><td>0.189</td><td>0.398</td><td>0.369</td></tr><tr><td>Ades\u00e3o (corpo coeso)</td><td>0.111</td><td>0.223</td><td>0.252</td></tr><tr><td>Tamanho em que divide</td><td>61</td><td>102</td><td>75</td></tr></table>\n<div class=\"small\">Estrat\u00e9gia convergente: enxames frouxos e predadores que ca\u00e7am comida e outras col\u00f4nias, dividem cedo e cortam o sinal qu\u00edmico (que custa energia).</div>\n<h2>3. Formas e comportamentos (m\u00e9dia de 3 sementes)</h2>\n<table><tr><th>M\u00e9trica</th><th>Com sele\u00e7\u00e3o</th><th>Sem</th></tr><tr><td>Gera\u00e7\u00e3o mais alta</td><td>46</td><td>6</td></tr><tr><td>Divis\u00f5es de col\u00f4nia</td><td>526</td><td>122</td></tr><tr><td>Popula\u00e7\u00e3o m\u00e9dia</td><td>851</td><td>2038</td></tr><tr><td>Tipos de forma que duraram >30 s</td><td>18</td><td>28</td></tr><tr><td>Epis\u00f3dios de forma >30 s por 1000 col\u00f4nia\u00b7s</td><td>2.7</td><td>6.1</td></tr><tr><td>Comportamentos distintos</td><td>70</td><td>172</td></tr></table>\n<div class=\"small\"><b>Leitura honesta:</b> sem sele\u00e7\u00e3o aparecem MAIS formas persistentes e comportamentos, mesmo normalizando pelo n\u00famero de observa\u00e7\u00f5es. Ali nada morre de fome, ent\u00e3o redes aleat\u00f3rias ficam paradas, cada uma com sua forma. Com sele\u00e7\u00e3o h\u00e1 6 a 8 vezes mais divis\u00f5es e quase 50 gera\u00e7\u00f5es, mas a competi\u00e7\u00e3o converge para uma estrat\u00e9gia vencedora. Para ter as duas coisas, o motor precisa de nichos (comidas diferentes, paredes, luz) que paguem por estrat\u00e9gias diferentes.</div>"};
+const cv = document.getElementById('c'); const gl = cv.getContext('webgl2', { antialias: false, premultipliedAlpha: false });
+let sim, meter, speed = 2, selection = true, seed = (Math.random() * 1e6) | 0, picked = -1;
+function boot() { sim = NeuroEvo.createSim({ selection, seed, N: 4000, turnover: 0.0007, targetPop: 1800 }); meter = NeuroEvo.createMeter(sim); picked = -1; info.style.display = 'none'; }
+// --- WebGL ---
+function sh(t, s) { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(o); return o; }
+function prog(v, f) { const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, v)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, f)); gl.linkProgram(p); return p; }
+const pBg = prog(`#version 300 es
+in vec2 a;out vec2 uv;void main(){uv=a*.5+.5;gl_Position=vec4(a,0,1);}`, `#version 300 es
+precision highp float;in vec2 uv;uniform sampler2D F;uniform float R;out vec4 o;void main(){vec2 p=uv-.5;float d=length(p);
+float f=texture(F,vec2(uv.x,1.-uv.y)).r;float s=texture(F,vec2(uv.x,1.-uv.y)).g;
+vec3 c=vec3(.012,.02,.03)+vec3(.05,.13,.10)*f+vec3(.10,.04,.14)*min(s,1.);
+float rim=smoothstep(R,R-.004,d)*(1.-smoothstep(R-.004,R-.03,d));c+=vec3(.12,.16,.2)*rim*.6;
+c*=smoothstep(R+.002,R-.002,d)*.9+.1*smoothstep(R+.06,R,d);o=vec4(c,1);}`);
+const pPt = prog(`#version 300 es
+in vec2 p;in vec4 c;uniform float sz;out vec4 vc;void main(){gl_Position=vec4(p.x/500.-1.,1.-p.y/500.,0,1);gl_PointSize=sz;vc=c;}`, `#version 300 es
+precision highp float;in vec4 vc;out vec4 o;void main(){vec2 q=gl_PointCoord*2.-1.;float r=dot(q,q);if(r>1.)discard;float a=exp(-r*3.);o=vec4(vc.rgb*a,1);}`);
+const quad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+const vaoBg = gl.createVertexArray(); gl.bindVertexArray(vaoBg); gl.enableVertexAttribArray(0); gl.bindAttribLocation(pBg, 0, 'a'); gl.vertexAttribPointer(gl.getAttribLocation(pBg, 'a'), 2, gl.FLOAT, false, 0, 0);
+const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+const vaoPt = gl.createVertexArray(); gl.bindVertexArray(vaoPt);
+const bP = gl.createBuffer(), bC = gl.createBuffer();
+const lp = gl.getAttribLocation(pPt, 'p'), lc = gl.getAttribLocation(pPt, 'c');
+gl.bindBuffer(gl.ARRAY_BUFFER, bP); gl.enableVertexAttribArray(lp); gl.vertexAttribPointer(lp, 2, gl.FLOAT, false, 0, 0);
+gl.bindBuffer(gl.ARRAY_BUFFER, bC); gl.enableVertexAttribArray(lc); gl.vertexAttribPointer(lc, 4, gl.FLOAT, false, 0, 0);
+let posA, colA, texA;
+function hsv(h, s, v) { h = ((h % 1) + 1) % 1 * 6; const i = h | 0, f = h - i, p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f)); return [[v, t, p], [q, v, p], [p, v, t], [p, q, v], [t, p, v], [v, p, q]][i]; }
+function draw() {
+  const N = sim.N; if (!posA) { posA = new Float32Array(N * 2); colA = new Float32Array(N * 4); texA = new Uint8Array(sim.G * sim.G * 4); }
+  let n = 0;
+  for (let i = 0; i < N; i++) if (sim.aliveArr[i]) {
+    const c = sim.colonies.get(sim.col[i]); if (!c) continue;
+    const e = Math.min(1, sim.en[i]); const hi = picked === sim.col[i] ? 1.6 : 1;
+    const [r, g, b] = hsv(c.g[sim.NW + 1] + sim.oHue[i], 0.55 + 0.35 * sim.oAggr[i], (0.35 + 0.5 * e) * hi);
+    posA[n * 2] = sim.px[i]; posA[n * 2 + 1] = sim.py[i]; colA[n * 4] = r; colA[n * 4 + 1] = g; colA[n * 4 + 2] = b; colA[n * 4 + 3] = 1; n++;
+  }
+  for (let i = 0; i < sim.G * sim.G; i++) { texA[i * 4] = Math.min(255, sim.F[i] * 255); texA[i * 4 + 1] = Math.min(255, sim.S[i] * 400); }
+  gl.viewport(0, 0, cv.width, cv.height); gl.disable(gl.BLEND);
+  gl.useProgram(pBg); gl.bindVertexArray(vaoBg); gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, sim.G, sim.G, 0, gl.RGBA, gl.UNSIGNED_BYTE, texA);
+  gl.uniform1f(gl.getUniformLocation(pBg, 'R'), sim.DISH / sim.W); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+  gl.useProgram(pPt); gl.bindVertexArray(vaoPt);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bP); gl.bufferData(gl.ARRAY_BUFFER, posA.subarray(0, n * 2), gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, bC); gl.bufferData(gl.ARRAY_BUFFER, colA.subarray(0, n * 4), gl.DYNAMIC_DRAW);
+  gl.uniform1f(gl.getUniformLocation(pPt, 'sz'), 9 * cv.width / 1000); gl.drawArrays(gl.POINTS, 0, n);
+}
+// --- descrições ---
+function describe(c) {
+  const n = c.n, a = c.sxx / n, b = c.syy / n, cxy = c.sxy / n, tr = a + b, det = a * b - cxy * cxy, disc = Math.sqrt(Math.max(0, tr * tr / 4 - det));
+  const el = Math.sqrt((tr / 2 + disc) / Math.max(1e-3, tr / 2 - disc)); const hol = c.meanR / (c.rad + 1e-3);
+  let s = [], h = 0, h2 = 0, amp = 0, ag = 0, k = 0, em = 0, ch = 0;
+  for (let i = 0; i < sim.N; i++) if (sim.aliveArr[i] && sim.col[i] === c.id) { h += sim.oHue[i]; h2 += sim.oHue[i] ** 2; amp += Math.abs(sim.oAmp[i]); ag += sim.oAggr[i]; em += sim.oEmit[i]; ch += sim.oChem[i]; k++; }
+  const sd = Math.sqrt(Math.max(0, h2 / k - (h / k) ** 2));
+  s.push(n < 40 ? 'pequena' : n < 150 ? 'média' : 'grande'); s.push(el < 1.5 ? 'redonda' : el < 2.6 ? 'oval' : 'alongada (filamento)');
+  s.push(hol < 0.8 ? 'miolo denso' : hol < 0.9 ? 'cheia' : 'oca / anel'); if (sd > 0.05) s.push('com camadas de cor (núcleo ≠ casca)');
+  const beh = []; const sp = Math.hypot(c.vx, c.vy) * 60; if (sp > 6) beh.push('nada rápido'); else if (sp > 1.5) beh.push('deriva'); else beh.push('parada');
+  if (amp / k > 0.15) beh.push('pulsa'); if (Math.abs(c.am / c.n) > 0.3) beh.push('gira'); if (ag / k > 0.5) beh.push('predadora'); if (em / k > 0.3) beh.push('emite sinal'); if (ch / k > 0.3) beh.push('segue comida'); else if (ch / k < -0.3) beh.push('foge da comida');
+  return { shape: s.join(', '), beh: beh.join(', ') };
+}
+// --- UI ---
+const live = document.getElementById('live'), info = document.getElementById('info'), res = document.getElementById('res');
+[1, 2, 8, 32, 128, 9999].forEach(v => { const b = document.createElement('button'); b.textContent = v > 999 ? 'máx' : v + '×'; if (v === speed) b.className = 'on'; b.onclick = () => { speed = v; [...spd.children].forEach(x => x.className = ''); b.className = 'on'; }; spd.appendChild(b); });
+selOn.onclick = () => { selection = true; selOn.className = 'on'; selOff.className = ''; selTxt.textContent = 'Energia decide quem vive, cresce e se divide.'; boot(); };
+selOff.onclick = () => { selection = false; selOff.className = 'on'; selOn.className = ''; selTxt.textContent = 'Controle: nascimentos e mortes por sorteio, na mesma taxa. As redes só derivam.'; boot(); };
+reset.onclick = () => { seed = (Math.random() * 1e6) | 0; boot(); };
+function toWorld(e) { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * 1000, (e.clientY - r.top) / r.height * 1000]; }
+let erasing = false; cv.oncontextmenu = e => e.preventDefault();
+cv.onpointerdown = e => { if (e.button === 2 || e.shiftKey) { erasing = true; erase(e); return; }
+  const [x, y] = toWorld(e); let best = -1, bd = 400; for (let i = 0; i < sim.N; i++) if (sim.aliveArr[i]) { const d = (sim.px[i] - x) ** 2 + (sim.py[i] - y) ** 2; if (d < bd) { bd = d; best = i; } }
+  picked = best >= 0 ? sim.col[best] : -1; info.style.display = picked >= 0 ? 'block' : 'none'; };
+cv.onpointermove = e => { if (erasing) erase(e); }; window.onpointerup = () => erasing = false;
+function erase(e) { const [x, y] = toWorld(e); for (let i = 0; i < sim.N; i++) if (sim.aliveArr[i] && (sim.px[i] - x) ** 2 + (sim.py[i] - y) ** 2 < 900) sim.en[i] = -1; }
+tog.onclick = () => { res.style.display = res.style.display === 'block' ? 'none' : 'block'; };
+function renderResults() {
+  if (!RESULTS) { res.innerHTML = '<div class="small">Sem resultados embutidos.</div>'; return; }
+  res.innerHTML = RESULTS.html;
+}
+let stepsDone = 0, lastSteps = 0, frame = 0, lastT = performance.now(), fps = 60;
+function loop() {
+  const t0 = performance.now();
+  { const t0 = performance.now(), budget = speed >= 999 ? 45 : 38; for (let k = 0; k < speed; k++) { sim.step(); stepsDone++; if (sim.tick % 60 === 0) meter.sample(); if ((k & 3) === 3 && performance.now() - t0 > budget) break; } }
+  draw(); frame++;
+  if (frame % 15 === 0) {
+    const s = meter.summary(); const now = performance.now(); fps = 15000 / (now - lastT); const real = (stepsDone - lastSteps) / ((now - lastT) / 1000) / 60; lastSteps = stepsDone; lastT = now;
+    live.innerHTML = `<span>Tempo simulado</span><span>${s.t.toFixed(0)} s</span><span>Partículas vivas</span><span>${s.alive}</span><span>Colônias (≥8)</span><span>${s.colonies}</span><span>Geração mais alta</span><span>${s.maxGen}</span><span>Formas que duraram >30 s</span><span>${s.persistentMorphClasses} tipos</span><span>Comportamentos vistos</span><span>${s.behaviors}</span><span>Velocidade real</span><span>${real.toFixed(1)}×</span><span>Quadros/s</span><span>${fps.toFixed(0)}</span>`;
+    if (picked >= 0) { const c = sim.colonies.get(picked); if (!c) { info.innerHTML = '<div class="small">Essa colônia morreu ou se dividiu.</div>'; picked = -1; } else { const d = describe(c);
+      info.innerHTML = `<h1>Colônia #${c.id}</h1><div class="k"><span>Geração</span><span>${c.gen}</span><span>Tamanho</span><span>${c.n}</span><span>Divide com</span><span>${c.g[sim.NW].toFixed(0)}</span><span>Idade</span><span>${((sim.tick - c.born) / 60).toFixed(0)} s</span></div><h2>Forma</h2><div>${d.shape}</div><h2>Comportamento</h2><div>${d.beh}</div>`; } }
+  }
+  requestAnimationFrame(loop);
+}
+if (innerWidth < 700) hud.classList.add('min');
+boot(); renderResults(); loop();
+window.__sim = () => sim;
+</script></body></html>
+
+</body></html>

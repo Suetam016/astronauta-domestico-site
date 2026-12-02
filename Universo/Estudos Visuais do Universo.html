@@ -1,0 +1,233 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Estudos Visuais do Universo</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+:root{--bg:#02030a;--fg:#d8e2f2;--dim:#8d9ab3;--line:#ffffff55;--chip:#0b1020cc;--on:#e9f0ff;color-scheme:dark}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font:13px/1.4 "Inter",system-ui,sans-serif;overflow:hidden;
+  padding-left:max(0px,env(safe-area-inset-left,0px));padding-right:max(0px,env(safe-area-inset-right,0px))}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#div{position:fixed;top:0;bottom:0;width:0;border-left:1px solid var(--line);pointer-events:none;display:none}
+#grip{position:absolute;top:50%;left:-15px;width:30px;height:30px;margin-top:-15px;border-radius:50%;border:1px solid var(--line);background:var(--chip);pointer-events:auto;cursor:ew-resize}
+#grip::before,#grip::after{content:"";position:absolute;top:10px;width:0;height:0;border:5px solid transparent}
+#grip::before{left:1px;border-right-color:var(--on);border-left-width:0}
+#grip::after{right:1px;border-left-color:var(--on);border-right-width:0}
+.lab{position:fixed;top:max(12px,env(safe-area-inset-top,0px));padding:6px 10px;border-radius:6px;background:var(--chip);backdrop-filter:blur(6px);letter-spacing:.02em;pointer-events:none;max-width:44vw}
+.lab b{display:block;font-weight:600;color:var(--on)}
+.lab span{color:var(--dim);font-size:12px}
+#la{left:max(12px,env(safe-area-inset-left,0px))}#lb{right:max(12px,env(safe-area-inset-right,0px));text-align:right}
+#bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;flex-wrap:wrap;justify-content:center;
+  padding:12px max(16px,env(safe-area-inset-left,0px)) max(14px,env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-right,0px));
+  background:linear-gradient(transparent,#02030acc)}
+button{font:inherit;color:var(--fg);background:var(--chip);border:1px solid #ffffff26;border-radius:8px;padding:8px 13px;cursor:pointer;min-height:38px}
+button:hover{border-color:#ffffff66}button:focus-visible{outline:2px solid #7fb0ff;outline-offset:2px}
+button[aria-pressed=true]{background:#e9f0ff;color:#05060d;border-color:#e9f0ff}
+#err{position:fixed;left:12px;top:30%;right:12px;color:#ff8a8a;white-space:pre-wrap;font:11px monospace}
+</style>
+<canvas id="c"></canvas>
+<div id="div"><div id="grip"></div></div>
+<div class="lab" id="la"><b>A · Realista</b><span>nebulosa volumétrica, picos de difração, cores de infravermelho</span></div>
+<div class="lab" id="lb"><b>B · Estilizado</b><span>partículas nítidas, cores saturadas, linguagem da vida artificial</span></div>
+<div id="bar">
+  <button id="bA" type="button" aria-pressed="false">A realista</button>
+  <button id="bS" type="button" aria-pressed="true">lado a lado</button>
+  <button id="bB" type="button" aria-pressed="false">B estilizado</button>
+  <button id="bN" type="button">supernova agora</button>
+  <button id="bV" type="button" aria-pressed="false">acelerar ×4</button>
+</div>
+<div id="err"></div>
+<script>
+/* Dois estudos da mesma cena: remanescente de supernova com aglomerado de estrelas no centro.
+ * Mesma composição, mesma câmera, mesmo ciclo de 20 s (calma, supernova, onda de choque, nebulosa esfriando). */
+const cv=document.getElementById('c');
+const gl=cv.getContext('webgl2',{antialias:false,preserveDrawingBuffer:true});
+const Q=new URLSearchParams(location.search);
+function sh(t,s){const o=gl.createShader(t);gl.shaderSource(o,'#version 300 es\nprecision highp float;precision highp int;\n'+s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(o)+'\n'+s.split('\n').map((l,i)=>(i+3)+': '+l).join('\n'));return o}
+function prog(v,f){const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,v));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,f));gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));
+  p.u={};for(let i=0,n=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i<n;i++){const a=gl.getActiveUniform(p,i);p.u[a.name]=gl.getUniformLocation(p,a.name)}return p}
+
+// ciclo compartilhado: ph = 0..1 (0 = explosão)
+const COMMON=`
+uniform vec2 res;uniform float t,ph;
+float h21(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y);}
+float fbm(vec2 p){float a=.5,s=0.;mat2 m=mat2(1.6,1.2,-1.2,1.6);for(int i=0;i<6;i++){s+=a*vn(p);p=m*p;a*=.5;}return s;}
+float ease(float x){return 1.-pow(1.-clamp(x,0.,1.),3.);}
+const vec2 C=vec2(0.,.05);
+`;
+
+// ======== A: realista (v2): luz, sombra e absorção; PSF de 6+2 pontas; bloom HDR ========
+const QV=`void main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*2.;gl_Position=vec4(p*2.-1.,0,1);}`;
+const progA=prog(QV,`${COMMON}out vec4 o;
+float ridged(vec2 p){float a=.5,s=0.;mat2 m=mat2(1.6,1.2,-1.2,1.6);for(int i=0;i<5;i++){float n=1.-abs(2.*vn(p)-1.);s+=a*n*n;p=m*p;a*=.5;}return s*1.2;}
+float fbm3(vec2 p){float a=.5,s=0.;mat2 m=mat2(1.6,1.2,-1.2,1.6);for(int i=0;i<3;i++){s+=a*vn(p);p=m*p;a*=.5;}return s*1.14;}
+float sdCap(vec2 p,vec2 a,vec2 b,float r0,float r1){vec2 pa=p-a,ba=b-a;float h=clamp(dot(pa,ba)/dot(ba,ba),0.,1.);return length(pa-ba*h)-mix(r0,r1,h);}
+float pillars(vec2 p,float nz){float d=1e3;
+ d=min(d,sdCap(p,vec2(-.25,-.58),vec2(-.09,-.1),.06,.026));
+ d=min(d,sdCap(p,vec2(.28,-.6),vec2(.135,-.22),.052,.022));
+ d=min(d,sdCap(p,vec2(-.32,.6),vec2(-.16,.27),.05,.02));
+ d=min(d,sdCap(p,vec2(.32,.58),vec2(.18,.31),.045,.018));
+ d+=(nz-.5)*.08;return 1.-smoothstep(-.014,.022,d);}
+vec3 bb(float k){return mix(mix(vec3(1.,.5,.28),vec3(1.,.88,.7),smoothstep(0.,.5,k)),vec3(.6,.75,1.15),smoothstep(.5,1.,k));}
+// PSF do telescópio: 6 pontas (90° + 60°) longas, 2 horizontais curtas, núcleo e halo, com ondulação fina
+vec3 psf(vec2 d,float b,vec3 col,float m){
+ float r2=dot(d,d);float sg=.0008+.0010*m;
+ float core=b*exp(-r2/(2.*sg*sg));float halo=b*.00012/(r2+.00005)*(.35+m);
+ float sp=0.;float L=.02+.2*m;
+ for(int k=0;k<3;k++){float a=1.5708+float(k)*1.0472;vec2 dir=vec2(cos(a),sin(a));float al=dot(d,dir),pe=dot(d,vec2(-dir.y,dir.x));
+  sp+=exp(-abs(pe)/(.0006+.0004*m))*exp(-abs(al)/L)*(1.+.2*sin(al*260.))/(1.+abs(al)*30.);}
+ sp+=.25*exp(-abs(d.y)/.0006)*exp(-abs(d.x)/(L*.35));
+ return col*(core+halo+b*sp*(.08+1.6*m*m));}
+vec3 stars(vec2 p,float sc,float seed,float dens,float big,int R,float bmul){
+ vec2 g=p*sc,id=floor(g);vec3 acc=vec3(0);
+ for(int j=-2;j<=2;j++)for(int i=-2;i<=2;i++){if(abs(i)>R||abs(j)>R)continue;vec2 cid=id+vec2(i,j);if(h21(cid+seed)>dens)continue;
+  vec2 sp=cid+.5+(vec2(h21(cid*1.37+seed+1.7),h21(cid*2.11+seed+4.2))-.5)*.8;vec2 d=(g-sp)/sc;
+  float m=pow(h21(cid+seed+9.1),big);float b=(.02+m*3.)*bmul;
+  float dc=length(g-sp);acc+=psf(d,b,bb(h21(cid+seed+3.3)),m)*(1.-smoothstep(float(R)*.6,float(R)+.4,dc));}
+ return acc;}
+vec3 galaxies(vec2 p){vec2 g=p*14.,id=floor(g);vec3 acc=vec3(0);
+ for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){vec2 cid=id+vec2(i,j);if(h21(cid+71.)>.2)continue;
+  vec2 sp=cid+.5+(vec2(h21(cid+2.2),h21(cid+8.8))-.5)*.7;vec2 d=g-sp;float a=h21(cid+5.5)*6.28;mat2 R=mat2(cos(a),-sin(a),sin(a),cos(a));d=R*d;d.y*=2.+3.5*h21(cid+1.1);
+  float s=.05+.07*h21(cid+3.4);float r2=dot(d,d);float v=exp(-r2/(s*s))*.8+exp(-r2/(s*s*.08))*1.3;vec3 c=mix(vec3(1.,.6,.32),vec3(.55,.7,1.),h21(cid+6.6));acc+=c*v*(.08+.16*h21(cid+9.9));}
+ return acc;}
+void main(){
+ vec2 p=(gl_FragCoord.xy-.5*res)/res.y;
+ float cam=1.+.03*sin(t*.045);vec2 drift=vec2(.004*sin(t*.03),.003*cos(t*.04));
+ vec2 pc=p/cam+drift;
+ vec2 q=pc-C;float rad=length(q),an=atan(q.y,q.x);
+ vec2 w=vec2(fbm(pc*2.6+vec2(0.,t*.010)),fbm(pc*2.6+vec2(5.2,1.3)-t*.008))-.5;
+ vec2 pw=pc+.24*w;vec2 qw=pw-C;float radw=length(qw);
+ float n1=fbm(pw*4.6+t*.004),nr=ridged(pw*9.+vec2(2.,t*.01));
+ float e=ease(ph*1.35),fade=1.-smoothstep(.35,1.,ph);
+ // --- poeira (absorve e espalha) ---
+ float Rs0=.2*(1.+.5*(fbm(vec2(an*1.7+2.,3.))-.5));
+ float shell=exp(-pow((radw-Rs0)/(.05+.04*n1),2.));
+ float lanes=smoothstep(.5,.8,fbm(pw*6.5+vec2(1.7,9.1)));
+ float pil=pillars(pw,fbm3(pw*7.));
+ float dust=pil*2.2+lanes*(.25+.9*shell)*.9+smoothstep(.55,.8,n1)*shell*.6;
+ // --- sombra projetada: marcha de cada ponto até o aglomerado ---
+ vec2 u=normalize(C-pw+vec2(1e-4));float occ=0.;
+ for(int k=1;k<=5;k++){vec2 sx=pw+u*.03*float(k);float nz=fbm3(sx*7.);float rs=length(sx-C);
+  occ+=pillars(sx,nz)*1.6+smoothstep(.5,.8,fbm3(sx*6.5+vec2(1.7,9.1)))*.6*exp(-pow((rs-Rs0)/.09,2.));}
+ float lit=exp(-occ*.8);
+ // --- gás ionizado ---
+ float gas=shell*(.5+1.1*n1)+exp(-radw*radw*16.)*(.12+.5*nr*nr)+.5*nr*(shell+.1);
+ float rr=radw/.32;
+ vec3 gc=mix(mix(vec3(.75,.92,1.3),vec3(.22,.55,1.),smoothstep(.1,.5,rr)),mix(vec3(1.,.62,.2),vec3(.85,.16,.1),smoothstep(.75,1.4,rr)),smoothstep(.45,.9,rr));
+ float dt1=fbm3(pw*30.+vec2(t*.004,3.));float dt2=fbm3(pw*62.+9.);
+ float fil=pow(1.-abs(2.*fbm(pw*19.+vec2(3.,t*.01))-1.),9.)*(shell*1.0+.1*exp(-radw*radw*10.));
+ vec3 emis=gas*gc*(.25+1.5*lit)*(.55+.9*dt1)+fil*vec3(.55,.85,1.2)*.55*(.4+lit);
+ vec3 scat=(dust*lit*vec3(1.,.58,.28)*.65+dust*(1.-lit)*vec3(.3,.08,.05)*.3)*(.45+.85*dt1)*(.7+.5*dt2);
+ // pilares: borda iluminada voltada para a luz
+ float edge=pil*(1.-pillars(pw+u*.012,fbm3((pw+u*.012)*7.)));
+ scat+=edge*vec3(1.,.75,.5)*2.2*lit+edge*vec3(.5,.8,1.)*.9*lit;
+ float T=exp(-dust*1.7);
+ // --- evento: choque turbulento, rendilhado interno e clarão ---
+ float shockR=.03+.42*e;
+ float rr2=length(q)+(fbm(vec2(an*2.4,t*.02+1.))-.5)*.24*shockR+(fbm(vec2(an*8.,2.))-.5)*.06*shockR;
+ float mask=smoothstep(.34,.62,fbm(vec2(an*3.2+1.,t*.05)));
+ float front=exp(-pow((rr2-shockR)/(.003+.006*e),2.))*fade*(.1+1.7*mask*mask)*(.5+.8*dt2);
+ float lace=pow(ridged(pw*13.+vec2(t*.01,3.)),2.6)*smoothstep(shockR,shockR*.5,rr2)*fade;
+ vec3 lc=mix(vec3(1.,.4,.12),mix(vec3(.4,.9,1.),vec3(1.,.3,.55),vn(pw*8.)),smoothstep(.3,.8,vn(pw*5.+4.)));
+ vec3 shock=vec3(1.,.9,.75)*front*1.3+lc*lace*1.1+vec3(1.,.55,.25)*smoothstep(shockR,0.,rr2)*fade*.35*(.3+n1);
+ shock+=vec3(1.,.95,.9)*exp(-ph*26.)*exp(-dot(q,q)/.015)*5.;
+ // --- campo estelar com extinção + aglomerado ---
+ vec2 pf=pc*1.0+drift*2.;
+ vec3 st=galaxies(pf*1.2)*.9+stars(pf,3.2,3.,.3,3.,2,1.4)+stars(pf,8.,19.,.5,6.,1,.9)+stars(pf,22.,40.,.6,12.,1,.8);
+ vec3 clus=stars(q*2.4+vec2(.3,.1),2.4,77.,.8,2.2,2,2.6)*exp(-rad*rad*26.);
+ vec3 col=vec3(.004,.006,.014);
+ col+=st*T;
+ col+=emis*mix(1.,T,.5)+scat+shock*(.5+.5*T)+clus;
+ o=vec4(col,1.);}`);
+const progC=prog(QV,`${COMMON}uniform sampler2D HA;uniform float bl,ex;out vec4 o;
+vec3 aces(vec3 x){return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.);}
+void main(){vec2 uv=gl_FragCoord.xy/res;vec2 off=(uv-.5)*vec2(.004,.004);
+ vec3 c=vec3(textureLod(HA,uv+off,0.).r,textureLod(HA,uv,0.).g,textureLod(HA,uv-off,0.).b);
+ vec3 b=vec3(0);vec2 sz=vec2(textureSize(HA,0));
+ for(int l=2;l<=7;l++){float fl=float(l);vec2 tx=exp2(fl)/sz;vec3 a=vec3(0);
+  for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++)a+=textureLod(HA,uv+vec2(i,j)*tx*.9,fl).rgb;b+=a/9.*(.28+.09*fl);}
+ c+=b*bl;
+ c+=(h21(gl_FragCoord.xy+fract(t)*91.)-.5)*.012;
+ c=aces(c*ex);c=pow(c,vec3(.94));
+ float vg=1.-.45*pow(length((uv-.5)*vec2(res.x/res.y,1.))*1.05,2.);o=vec4(c*vg,1.);}`);
+
+// ======== B: partículas estilizadas ========
+const progB=prog(`${COMMON}
+uint ph_(uint x){x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;return x;}
+float rn(uint x){return float(ph_(x))/4294967295.;}
+flat out vec4 col;flat out float kd;flat out float sz;
+vec3 pal(float s){vec3 a=vec3(1.,.12,.55),b=vec3(1.,.62,.05),c=vec3(.1,.85,1.),d=vec3(.55,.3,1.);
+ s=fract(s);return s<.34?mix(a,b,s/.34):s<.67?mix(b,c,(s-.34)/.33):mix(c,d,(s-.67)/.33);}
+void main(){
+ uint id=uint(gl_VertexID);float u1=rn(id*3u+1u),u2=rn(id*3u+2u),u3=rn(id*3u+3u),kind=rn(id*5u+9u);
+ vec2 pos;vec3 c;float s=2.;float al=.5;kd=0.;
+ float e=ease(ph*1.35);float fade=1.-smoothstep(.35,1.,ph);float shockR=.02+.34*e;
+ if(kind<.5){ // casca de filamentos
+   float a=u1*6.2832;float f=.5*sin(a*3.+1.)+.3*sin(a*7.+2.)+.2*sin(a*13.+t*.1+.6*sin(a*5.));
+   float strand=floor(u3*5.);float R=.185*(1.+.22*f+.05*sin(strand*2.1+a*4.))+.05*e*fade;
+   float off=(u2-.5)*(.02+.03*abs(f));float r=R+off+.004*sin(a*21.+t*.6+strand);
+   a+=.55*(r-.1)+t*.012;
+   pos=C+r*vec2(cos(a),sin(a));c=pal(.04+.28*u3+.5*abs(f)+.1*sin(t*.05));al=.5;s=2.3;
+   float dr=abs(length(pos-C)-shockR);float hit=exp(-dr*dr/.00018)*fade;c=mix(c,vec3(1.,.95,.8),hit);s+=hit*2.;al+=hit*.5;
+ } else if(kind<.7){ // braços espirais internos
+   float arm=floor(u3*5.);float r=.03+.15*pow(u1,.75);
+   float a=arm*1.2566+3.3*log(r/.03)+t*(.07/(r*5.+.35))+(u2-.5)*.7+.25*sin(arm*3.+r*30.);
+   pos=C+r*vec2(cos(a),sin(a));c=pal(.55+.4*u1+.05*arm);al=.45;s=1.9;
+ } else { // estrelas de campo com paralaxe
+   float layer=floor(u3*3.);vec2 base=(vec2(u1,u2)*2.-1.)*vec2(.52*res.x/res.y,.55);
+   pos=base+vec2(.004,.002)*sin(t*.05)*(layer+1.);float mg=rn(id*7u+4u);
+   c=mix(vec3(1.,.8,.5),vec3(.6,.85,1.),rn(id*11u+2u));al=.4+.5*mg;s=1.6+layer*.7+(mg>.985?5.5:0.);kd=mg>.985?1.:0.;
+   al*=.6+.4*sin(t*(1.5+3.*mg)+u1*40.);
+ }
+ // flash central
+ float fl=exp(-ph*30.);if(kind<.78){float d0=length(pos-C);c+=vec3(1.)*fl*exp(-d0*d0/.01)*.8;s+=fl*3.*exp(-d0*d0/.01);}
+ col=vec4(c*al*mix(1.,1.3,fade*.0),1.);sz=s;
+ gl_Position=vec4(pos.x*2.*res.y/res.x,pos.y*2.,0,1);
+ gl_PointSize=s*res.y/900.;
+}`,
+`${COMMON}in vec4 col;in float kd;in float sz;out vec4 o;
+void main(){float d=length(gl_PointCoord-.5)*2.;float a=smoothstep(1.,.78,d);
+ if(kd>.5){float rg=smoothstep(.12,0.,abs(d-.72))*.9;a=max(a*.8,rg);}
+ o=vec4(col.rgb*a,1.);}`.replace('in vec4 col;in float kd;in float sz;','flat in vec4 col;flat in float kd;flat in float sz;'));
+
+const NB=Q.get('nb')?+Q.get('nb'):260000;
+const vao=gl.createVertexArray();gl.bindVertexArray(vao);
+let VW=0,VH=0,HA=null,HAF=null,HW=0,HH=0,RS=+Q.get('rs')||.85,slow=0,split=.5,mode='S',speed=1,tNow=+Q.get('t0')||0,last=performance.now(),flash=-1;
+const CYC=20;
+gl.getExtension('EXT_color_buffer_float');
+function mkHA(){if(HA)gl.deleteTexture(HA);HW=Math.max(64,Math.floor(VW*RS));HH=Math.max(64,Math.floor(VH*RS));HA=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,HA);gl.texStorage2D(gl.TEXTURE_2D,Math.floor(Math.log2(Math.max(HW,HH)))+1,gl.RGBA16F,HW,HH);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+ if(!HAF)HAF=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,HAF);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,HA,0);gl.bindFramebuffer(gl.FRAMEBUFFER,null)}
+function resize(){const d=Math.min(devicePixelRatio||1,2);const w=Math.max(2,Math.floor(innerWidth*d)),h=Math.max(2,Math.floor(innerHeight*d));if(w!==VW||h!==VH){VW=w;VH=h;cv.width=w;cv.height=h;mkHA()}}
+function setMode(m){mode=m;if(m==='A')split=1;else if(m==='B')split=0;else if(split<.04||split>.96)split=.5;
+  for(const [id,k] of [['bA','A'],['bS','S'],['bB','B']])document.getElementById(id).setAttribute('aria-pressed',String(m===k));
+  document.getElementById('div').style.display=m==='S'?'block':'none';
+  document.getElementById('la').style.display=m==='B'?'none':'block';document.getElementById('lb').style.display=m==='A'?'none':'block';place()}
+function place(){document.getElementById('div').style.left=(split*innerWidth)+'px'}
+document.getElementById('bA').onclick=()=>setMode('A');document.getElementById('bB').onclick=()=>setMode('B');document.getElementById('bS').onclick=()=>setMode('S');
+document.getElementById('bN').onclick=()=>{flash=tNow};
+document.getElementById('bV').onclick=e=>{speed=speed===1?4:1;e.currentTarget.setAttribute('aria-pressed',String(speed===4))};
+let dragging=false;const g=document.getElementById('grip');
+g.addEventListener('pointerdown',e=>{dragging=true;g.setPointerCapture(e.pointerId)});
+g.addEventListener('pointermove',e=>{if(dragging){split=Math.min(.98,Math.max(.02,e.clientX/innerWidth));place()}});
+g.addEventListener('pointerup',()=>dragging=false);
+addEventListener('resize',()=>{resize();place()});
+addEventListener('keydown',e=>{if(e.key==='a')setMode('A');else if(e.key==='b')setMode('B');else if(e.key==='s')setMode('S');else if(e.key===' '){e.preventDefault();flash=tNow}});
+function phase(){ // ciclo de 20s; o botão dispara uma explosão imediata
+  const base=((tNow%CYC)+CYC)%CYC/CYC;if(flash>=0){const q=(tNow-flash)/CYC;if(q>=1)flash=-1;else return q}
+  return base}
+function frame(now){
+  const dt=Math.min(.1,(now-last)/1000);last=now;tNow+=dt*speed;resize();
+  const ph=phase(),t=tNow;
+  gl.disable(gl.SCISSOR_TEST);gl.viewport(0,0,VW,VH);gl.clearColor(.008,.01,.028,1);gl.clear(gl.COLOR_BUFFER_BIT);
+  const sx=Math.round(split*VW);
+  gl.enable(gl.SCISSOR_TEST);
+  if(sx>0){gl.disable(gl.SCISSOR_TEST);gl.bindFramebuffer(gl.FRAMEBUFFER,HAF);gl.viewport(0,0,HW,HH);gl.disable(gl.BLEND);gl.useProgram(progA);gl.uniform2f(progA.u.res,HW,HH);gl.uniform1f(progA.u.t,t);gl.uniform1f(progA.u.ph,ph);gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.bindTexture(gl.TEXTURE_2D,HA);gl.generateMipmap(gl.TEXTURE_2D);gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,VW,VH);gl.enable(gl.SCISSOR_TEST);gl.scissor(0,0,sx,VH);
+    gl.useProgram(progC);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,HA);gl.uniform1i(progC.u.HA,0);gl.uniform2f(progC.u.res,VW,VH);gl.uniform1f(progC.u.bl,+Q.get('bl')||.16);gl.uniform1f(progC.u.ex,+Q.get('ex')||.56);gl.uniform1f(progC.u.t,t);gl.uniform1f(progC.u.ph,ph);gl.drawArrays(gl.TRIANGLES,0,3)}
+  if(sx<VW){gl.scissor(sx,0,VW-sx,VH);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);gl.useProgram(progB);gl.uniform2f(progB.u.res,VW,VH);gl.uniform1f(progB.u.t,t);gl.uniform1f(progB.u.ph,ph);gl.drawArrays(gl.POINTS,0,NB)}
+  window.__fps=1/Math.max(dt,1e-3);if(dt>1/28&&sx>0)slow++;else slow=Math.max(0,slow-1);if(slow>40&&RS>.5&&!Q.get('rs')){RS-=.1;slow=0;mkHA()}requestAnimationFrame(frame)}
+try{resize();setMode(Q.get('m')||'S');if(Q.get('split'))split=+Q.get('split');place();requestAnimationFrame(frame)}catch(e){document.getElementById('err').textContent=e.message}
+</script>
+
+</body></html>

@@ -1,0 +1,391 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Vida Criaturas</title>
+<style>
+:root{--fg:#fff;--bg:#000;color-scheme:dark}
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font:12px ui-monospace,Menlo,monospace;color:#fff}
+canvas{position:fixed;left:0;top:0;width:100vw;height:100vh;cursor:crosshair;touch-action:none}
+button{background:#0008;color:#fff;border:1px solid #fff3;border-radius:16px;padding:6px 11px;font:inherit;cursor:pointer;backdrop-filter:blur(4px)}
+button.on{background:#fff;color:#000}
+button:focus-visible{outline:2px solid #8cf;outline-offset:2px}
+#tools{position:fixed;right:calc(10px + env(safe-area-inset-right,0px));bottom:calc(10px + env(safe-area-inset-bottom,0px));z-index:3;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;max-width:calc(100vw - 20px)}
+#hud{position:fixed;left:calc(10px + env(safe-area-inset-left,0px));top:calc(8px + env(safe-area-inset-top,0px));white-space:pre;text-shadow:0 0 3px #000;pointer-events:none;z-index:2;opacity:.75;line-height:1.4}
+#help{position:fixed;left:10px;bottom:12px;opacity:.45;pointer-events:none;z-index:2;max-width:46vw;line-height:1.4}
+#err{position:fixed;top:30%;left:10px;right:10px;color:#f77;white-space:pre-wrap;font-size:11px;z-index:9}
+@media (max-width:700px){#help{display:none}button{padding:7px 10px;font-size:11px}}
+.hide #tools,.hide #hud,.hide #help{display:none}
+</style></head><body>
+<canvas id="c"></canvas><div id="hud"></div>
+<div id="tools"><button data-t="feed" class="on">alimentar</button><button data-t="erase">apagar</button><button data-t="move">mover</button><button id="cam">câmera: segue</button><button id="lin">ligações</button><button id="food">comida: ver</button><button id="rst">novo mundo</button><button id="ui">esconder</button></div>
+<div id="help">arraste: ferramenta · roda/pinça: zoom · botão direito ou 2 dedos: mover · espaço: novo mundo · H: esconder interface</div>
+<div id="err"></div>
+<script>
+/* VIDA ECOLOGIA (vida7)
+ * Cada ponto é uma célula com energia, cor de linhagem (herdada, deriva a cada divisão), 4 sinais internos e um cérebro
+ * neural próprio (16 entradas -> 8 ocultos -> 16 saídas), herdado com mutação. Não há objetivo programado.
+ * Física: tecido quase líquido (repulsão curta) + adesão entre células que depende de parentesco e de sinais parecidos
+ * (adesão diferencial: separa sozinho núcleo e casca). O cérebro não empurra em x/y: escolhe QUANTO seguir o cheiro da
+ * comida, o centro dos vizinhos, a própria orientação (alinhada com a dos vizinhos) e as células estranhas (caçar/fugir).
+ * Ecologia: comida escassa em manchas que passeiam, pulsam e somem; cadáveres viram comida; células de outra linhagem
+ * podem ser atacadas (roubam energia) e a casca (armadura) protege mas custa e impede de comer. Energia flui entre
+ * células coladas da mesma linhagem, então um corpo pode ter boca, casca e motor. Começa com poucos fundadores. */
+const Q=new URLSearchParams(window.__QS||location.search);
+const q=(k,d)=>Q.get(k)!==null?+Q.get(k):d;
+const MOB=matchMedia('(pointer:coarse)').matches||Math.min(screen.width,screen.height)<700;
+const LOGN=q('n',MOB?14:16),SPF=q('spf',MOB?1:2);
+const SZ=1<<(LOGN>>1),N=SZ*SZ;
+const DENS=q('dens',.4),L=Math.sqrt(N/DENS),UW=1/L,RI=3.0,GD=Math.floor(L/RI),KS=q('K',12);
+const FG=Math.min(512,Math.max(64,Math.round(L/1.6)));
+const BX=8,BY=10;                 // cérebro: bloco 8x10 texels por agente (16->8->18)
+const cv=document.getElementById('c');
+const gl=cv.getContext('webgl2',{antialias:false,preserveDrawingBuffer:true,powerPreference:'high-performance'});
+if(!gl)throw new Error('WebGL2 indisponível');
+if(!gl.getExtension('EXT_color_buffer_float'))document.getElementById('err').textContent='Sem EXT_color_buffer_float';
+gl.getExtension('EXT_float_blend');
+let VW=1024,VH=1024;
+function fit(){const k=Math.min(1,1600/Math.max(innerWidth,innerHeight))*q('res',MOB?.6:1)*Math.min(2,devicePixelRatio||1);VW=Math.max(64,Math.round(innerWidth*k));VH=Math.max(64,Math.round(innerHeight*k));cv.width=VW;cv.height=VH}fit();addEventListener('resize',fit);
+const DEF={rep:2.,adh:.35,fs:.07,fric:.62,c0:.0045,cArm:.004,cAtk:.004,cMove:.006,cSpace:.004,eatR:.12,Y:1.1,atkR:.1,shareR:.04,thr:1.,
+ drift:.006,bondK:.35,musc:.35,lines:1,sigR:.08,kinT:.07,regrow:.035,decay:.0015,corpse:.35,smell:.04,pm:.06,sm:.18,nsrc:8,srcA:1.,srcW:.065,psz:1.75,glow:.5,haze:.5,dt:1,
+ founders:10,fsize:60,w0:.7,erase:.03};
+const P={};for(const k in DEF)P[k]=q(k,DEF[k]);
+const HDR='#version 300 es\nprecision highp float;precision highp int;precision highp sampler2D;precision highp sampler2DArray;\n';
+function prog(vs,fs){const p=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){const sh=gl.createShader(t);gl.shaderSource(sh,HDR+s);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(sh)+'\n'+s.split('\n').map((l,i)=>(i+3)+': '+l).join('\n'));gl.attachShader(p,sh)}gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));
+ p.u={};const n=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);for(let i=0;i<n;i++){const a=gl.getActiveUniform(p,i);p.u[a.name.replace('[0]','')]=gl.getUniformLocation(p,a.name)}return p}
+const QV=`out vec2 uv;void main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*2.;uv=p;gl_Position=vec4(p*2.-1.,0,1);}`;
+const RND=`uint ph(uint x){x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;return x;}
+float rnd(uint x){return float(ph(x))/4294967295.;}
+float rn2(uint a,uint b){return rnd(a*747796405u+ph(b+2891336453u));}
+float gz(uint a,uint b){return (rn2(a,b)+rn2(a,b+101u)+rn2(a,b+211u)-1.5)*2.;}`;
+
+// ---------- grade espacial (camadas por "depth peeling" de id) ----------
+const gridP=prog(`uniform sampler2D S0,S1,PREV;uniform int SZ,GD;flat out float vid;
+void main(){ivec2 ij=ivec2(gl_VertexID%SZ,gl_VertexID/SZ);float id=float(ij.y*SZ+ij.x);vec4 s0=texelFetch(S0,ij,0),s1=texelFetch(S1,ij,0);
+ ivec2 c=min(ivec2(floor(fract(s0.xy)*float(GD))),ivec2(GD-1));float pv=texelFetch(PREV,c,0).r;vid=id;
+ bool ok=s1.x>0.&&id>pv;gl_Position=ok?vec4((vec2(c)+.5)/float(GD)*2.-1.,0,1):vec4(9,9,9,1);gl_PointSize=1.;}`,
+`flat in float vid;layout(location=0)out vec4 o0;layout(location=1)out vec4 o1;void main(){o0=vec4(vid);o1=vec4(vid);}`);
+
+// ---------- densidade e cadáveres na grade de comida ----------
+const splatP=prog(`uniform sampler2D S0,S1;uniform int SZ;flat out vec2 v;
+void main(){ivec2 ij=ivec2(gl_VertexID%SZ,gl_VertexID/SZ);vec4 s0=texelFetch(S0,ij,0),s1=texelFetch(S1,ij,0);
+ v=s1.x>0.?vec2(1,0):(s1.x<-.01?vec2(0,1):vec2(0));gl_Position=(v.x+v.y>0.)?vec4(fract(s0.xy)*2.-1.,0,1):vec4(9,9,9,1);gl_PointSize=1.;}`,
+`flat in vec2 v;out vec4 o;void main(){o=vec4(v,0,0);}`);
+// ---------- comida: rebrota perto das fontes, é comida, recebe cadáveres; cheiro = difusão de longo alcance ----------
+const foodP=prog(QV,`in vec2 uv;out vec4 o;uniform sampler2D FD,DN;uniform int FG;uniform vec4 src[10];uniform float eatR,regrow,decay,corpse,smell;uniform vec4 feed;
+void main(){ivec2 c=ivec2(gl_FragCoord.xy);vec4 f=texelFetch(FD,c,0),dn=texelFetch(DN,c,0);vec2 p=(vec2(c)+.5)/float(FG);
+ float cap=0.;for(int k=0;k<10;k++){vec2 d=p-src[k].xy;d-=round(d);cap+=src[k].z*exp(-dot(d,d)/(2.*src[k].w*src[k].w));}
+ if(feed.z>0.){vec2 d=p-feed.xy;d-=round(d);cap+=feed.w*exp(-dot(d,d)/(2.*feed.z*feed.z));}
+ float F=f.r/(1.+eatR*dn.r);F+=dn.g*corpse;F+=regrow*cap*max(0.,1.-F/max(cap,.05))-decay*F;
+ ivec2 m=ivec2(FG-1);vec4 a=texelFetch(FD,(c+ivec2(1,0))&m,0),b=texelFetch(FD,(c-ivec2(1,0))&m,0),e=texelFetch(FD,(c+ivec2(0,1))&m,0),g=texelFetch(FD,(c-ivec2(0,1))&m,0);
+ F+=.04*(a.r+b.r+e.r+g.r-4.*f.r);
+ float S=mix(.25*(a.g+b.g+e.g+g.g),F,smell);
+ o=vec4(max(F,0.),S,cap,dn.r);}`);
+
+// ---------- regra de nascimento (compartilhada) ----------
+const COMMON=`${RND}
+uniform sampler2D S0,S1,S2,S3,BR;uniform int SZ;uniform uint step,A,Bm;uniform float pSpawn;
+ivec2 ix(uint i){return ivec2(int(i)%SZ,int(i)/SZ);}
+bool wants(vec4 s1){return s1.x>0.&&s1.w>=5.;}
+bool attached(vec4 s1){return s1.w>=15.;}
+float armOf(float w){return w>=5.?mod(w,10.):w;}
+int birthKind(uint id,uint M,out uint par){par=(id*A+Bm)&M;vec4 s1=texelFetch(S1,ix(id),0);if(s1.x>0.)return 0;vec4 ps=texelFetch(S1,ix(par),0);
+ if(wants(ps))return 1;if(pSpawn>0.&&rn2(id,step+31u)<pSpawn)return 2;return 0;}
+vec4 bt(uint id,int b){return texelFetch(BR,ivec2(int(id)%SZ*${BX}+(b&7),int(id)/SZ*${BY}+(b>>3)),0);}`;
+
+// ---------- cérebros: cópia com mutação ----------
+const brainP=prog(QV,`in vec2 uv;out vec4 o;${COMMON}uniform float pm,sm,w0;
+void main(){ivec2 tc=ivec2(gl_FragCoord.xy);int bx=tc.x%${BX},by=tc.y%${BY};int b=bx+by*8;uint id=uint(tc.x/${BX}+(tc.y/${BY})*SZ);uint M=uint(SZ*SZ)-1u;
+ uint par;int bk=birthKind(id,M,par);vec4 own=texelFetch(BR,tc,0);
+ if(bk==0){o=own;return;}
+ uint h0=(id*61u+uint(b))*7919u+step*104729u;
+ if(bk==1){vec4 pw=bt(par,b);for(int k=0;k<4;k++){if(rn2(h0,uint(k)*13u+1u)<pm)pw[k]+=sm*gz(h0,uint(k)*17u+3u);}o=pw;return;}
+ vec4 w=vec4(gz(h0,1u),gz(h0,2u),gz(h0,3u),gz(h0,4u))*w0;
+ if(b>=70){w*=.5;if(b==70)w.x+=.8;if(b==72){w.z+=.5;w.w-=1.5;}if(b==73){w.x-=1.5;w.y+=1.;w.w+=2.;}if(b==74){w.x+=.5;w.y-=3.;}}
+ o=w;}`);
+
+// ---------- ligações (até 3 por célula; simétricas; formadas no nascimento, quebradas por distância, morte ou vontade) ----------
+const bondP=prog(QV,`in vec2 uv;out vec4 o;${COMMON}uniform sampler2D BD;uniform uint Ainv;uniform float invU;
+bool lists(vec4 b,float id){return b.x==id||b.y==id||b.z==id;}
+void main(){ivec2 ij=ivec2(gl_FragCoord.xy);uint id=uint(ij.y*SZ+ij.x);uint M=uint(SZ*SZ)-1u;float fid=float(id);
+ vec4 s1=texelFetch(S1,ij,0);uint par;int bk=birthKind(id,M,par);
+ if(s1.x<=0.){o=(bk==1&&attached(texelFetch(S1,ix(par),0)))?vec4(float(par),-1,-1,0):vec4(-1,-1,-1,0);return;}
+ vec4 b=texelFetch(BD,ij,0);vec2 p=texelFetch(S0,ij,0).xy;bool me=texelFetch(S3,ij,0).w>1.5;
+ for(int k=0;k<3;k++){float j=b[k];if(j<0.)continue;ivec2 jp=ix(uint(j));vec4 n1=texelFetch(S1,jp,0);
+  vec2 d=texelFetch(S0,jp,0).xy-p;d-=round(d);bool ok=!me&&n1.x>0.&&lists(texelFetch(BD,jp,0),fid)&&length(d*invU)<3.5&&texelFetch(S3,jp,0).w<1.5;
+  if(!ok)b[k]=-1.;}
+ uint chi=((id-Bm)*Ainv)&M;
+ if(attached(s1)&&texelFetch(S1,ix(chi),0).x<=0.){float c=float(chi);if(b.x<0.)b.x=c;else if(b.y<0.)b.y=c;else if(b.z<0.)b.z=c;}
+ o=b;}`);
+
+// ---------- dinâmica + cérebro + energia ----------
+const dynP=prog(QV,`in vec2 uv;layout(location=0)out vec4 o0;layout(location=1)out vec4 o1;layout(location=2)out vec4 o2;layout(location=3)out vec4 o3;
+${COMMON}
+uniform sampler2DArray GR;uniform sampler2D FD,BD;uniform int GD,KS,FG;uniform uint Ainv;uniform float bondK,musc;
+uniform float invU,UW,rep,adh,fs,fric,c0,cArm,cAtk,cMove,cSpace,eatR,Y,atkR,shareR,thr,drift,sigR,kinT,dt;uniform vec3 mouse;
+float sg(float x){return 1./(1.+exp(-x));}
+vec2 rot(vec2 v,float a){float c=cos(a),s=sin(a);return vec2(c*v.x-s*v.y,s*v.x+c*v.y);}
+void main(){ivec2 ij=ivec2(gl_FragCoord.xy);uint id=uint(ij.y*SZ+ij.x);uint M=uint(SZ*SZ)-1u;
+ vec4 s0=texelFetch(S0,ij,0),s1=texelFetch(S1,ij,0),s2=texelFetch(S2,ij,0),s3=texelFetch(S3,ij,0);
+ uint par;int bk=birthKind(id,M,par);
+ if(s1.x<=0.){
+  if(bk==1){ivec2 pp=ix(par);vec4 p0=texelFetch(S0,pp,0),p1=texelFetch(S1,pp,0),p2=texelFetch(S2,pp,0),p3=texelFetch(S3,pp,0);
+   float a=rn2(id,step)*6.2832;o0=vec4(fract(p0.xy+vec2(cos(a),sin(a))*.6*UW),p0.zw*.5);
+   o1=vec4(p1.x*.5,p1.y,fract(p1.z+drift*gz(id,step+3u)+1.),armOf(p1.w));o2=p2;o3=vec4(rot(p3.xy,(rn2(id,step+8u)-.5)*.8),p3.z,min(p3.w,1.));return;}
+  if(bk==2){float a=rn2(id,step+44u)*6.2832;o0=vec4(rn2(id,step+41u),rn2(id,step+43u),0,0);o1=vec4(.8,0.,rn2(id,step+45u),0.);
+   o2=vec4(rn2(id,step+51u),rn2(id,step+53u),rn2(id,step+57u),0.)*2.-1.;o3=vec4(cos(a),sin(a),0.,.5);return;}
+  o0=vec4(s0.xy,0,0);o1=vec4(0.,0.,s1.z,0.);o2=vec4(0.);o3=vec4(0.);return;}
+ vec2 pos=s0.xy,vel=s0.zw;float en=s1.x,ctr=s1.y,hue=s1.z,arm=armOf(s1.w);vec4 bd=texelFetch(BD,ij,0);
+ vec3 h=s2.xyz;float mem=s2.w;vec2 pol=s3.xy;float atk=s3.z,glue=min(s3.w,1.);
+ // ---- sentir vizinhos ----
+ vec2 fP=vec2(0.),com=vec2(0.),pA=vec2(0.),fv=vec2(0.);vec3 hA=vec3(0.);
+ float wS=0.,dN=0.,kinW=0.,forW=0.,dmg=0.,gainA=0.,flow=0.;
+ ivec2 c=min(ivec2(floor(fract(pos)*float(GD))),ivec2(GD-1));
+ for(int oy=-1;oy<=1;oy++)for(int ox=-1;ox<=1;ox++){ivec2 cc=(c+ivec2(ox,oy)+GD)%GD;
+  for(int k=0;k<KS;k++){float jj=texelFetch(GR,ivec3(cc,k),0).r;if(jj>=1e8)break;int j=int(jj);if(uint(j)==id)continue;
+   ivec2 jp=ix(uint(j));vec4 n0=texelFetch(S0,jp,0);vec2 d=n0.xy-pos;d-=round(d);d*=invU;float r2=dot(d,d);if(r2>=${(RI*RI).toFixed(2)}||r2<1e-8)continue;
+   float r=sqrt(r2);vec2 dh=d/r;vec4 n1=texelFetch(S1,jp,0),n2=texelFetch(S2,jp,0),n3=texelFetch(S3,jp,0);
+   float hd=abs(n1.z-hue);hd=min(hd,1.-hd);bool kin=hd<kinT;
+   float wF=1.-r/${RI.toFixed(1)};wF*=wF;wS+=wF;hA+=wF*n2.xyz;com+=wF*dh;pA+=wF*n3.xy;
+   if(r<1.5)dN+=1.;
+   if(kin)kinW+=wF;else{forW+=wF;fv+=wF*dh;}
+   float fj=float(j);bool bonded=bd.x==fj||bd.y==fj||bd.z==fj;float R0=1.;
+   if(r<R0)fP-=rep*(1.-r/R0)*dh;
+   else if(!bonded){float e=min(R0+.8,${RI.toFixed(1)});if(r<e){float g=.5*(glue+min(n3.w,1.));float sim=(kin?.8:-.1)+.35*dot(h,n2.xyz);float bb=1.-abs(2.*(r-R0)/(e-R0)-1.);fP+=adh*g*sim*bb*dh;}}
+   if(r<1.6){if(!kin){dmg+=n3.z*(1.-arm);gainA+=atk*(1.-armOf(n1.w))*min(1.,n1.x);}
+
+    }
+  }}
+ // ---- ligações: mola com comprimento muscular, sinal, energia, orientação ----
+ vec3 hB=vec3(0.);vec2 pB=vec2(0.);float nb=0.;
+ for(int k=0;k<3;k++){float j=bd[k];if(j<0.)continue;ivec2 jp=ix(uint(j));vec4 n0=texelFetch(S0,jp,0),n1=texelFetch(S1,jp,0);if(n1.x<=0.)continue;
+  vec2 d=n0.xy-pos;d-=round(d);d*=invU;float r=max(length(d),1e-4);vec2 dh=d/r;
+  float rest=clamp(1.2*(1.+musc*(ctr+n1.y)),.7,2.2);fP+=bondK*((r-rest)+.6*dot(n0.zw-vel,dh))*dh;
+  hB+=texelFetch(S2,jp,0).xyz;pB+=texelFetch(S3,jp,0).xy;flow+=n1.x-en;nb+=1.;}
+ // ---- comida e cheiro ----
+ vec4 fd=texture(FD,pos);float e2=1.5/float(FG);
+ vec2 gS=vec2(texture(FD,pos+vec2(e2,0.)).g-texture(FD,pos-vec2(e2,0.)).g,texture(FD,pos+vec2(0.,e2)).g-texture(FD,pos-vec2(0.,e2)).g);
+ float gm=length(gS);vec2 gSn=gS/(gm+1e-5)*smoothstep(0.,.004,gm);
+ // ---- cérebro ----
+ float iw=1./max(wS,.05);vec2 comN=com*iw;
+ float x[16];x[0]=1.;x[1]=en-1.;x[2]=h.x;x[3]=h.y;x[4]=h.z;x[5]=mem;vec3 hN=nb>0.?hB/nb:hA*iw;x[6]=hN.x;x[7]=hN.y;x[8]=hN.z;
+ x[9]=dN*.25-1.;x[10]=length(comN)*2.-.5;x[11]=fd.r*2.-1.;x[12]=min(gm*200.,1.);x[13]=nb*.66-1.;x[14]=min(forW,2.)-.3;x[15]=min(dmg*3.,2.);
+ float hd[8];
+ for(int k=0;k<8;k++){float a=0.;for(int qq=0;qq<4;qq++){vec4 w=bt(id,k*4+qq);a+=w.x*x[qq*4]+w.y*x[qq*4+1]+w.z*x[qq*4+2]+w.w*x[qq*4+3];}
+  a+=bt(id,32+(k>>2))[k&3];hd[k]=tanh(a);}
+ float y[18];
+ for(int k=0;k<18;k++){vec4 t0=bt(id,34+k*2),t1=bt(id,35+k*2);
+  y[k]=t0.x*hd[0]+t0.y*hd[1]+t0.z*hd[2]+t0.w*hd[3]+t1.x*hd[4]+t1.y*hd[5]+t1.z*hd[6]+t1.w*hd[7]+bt(id,70+(k>>2))[k&3];}
+ float tF=tanh(y[0]),tC=tanh(y[1]),tP=tanh(y[2]),al=sg(y[3]),tH=tanh(y[4]),turn=tanh(y[5]);
+ vec3 ht=vec3(tanh(y[6]),tanh(y[7]),tanh(y[8]));float memT=tanh(y[9]);
+ float nGlue=sg(y[10]),nAtk=sg(y[11]),nArm=sg(y[12]),wSplit=sg(y[13]),nCtr=tanh(y[14]),eat=sg(y[15]),wAtt=sg(y[16]),wDet=sg(y[17]);
+ // ---- orientação (polaridade) ----
+ float pl=length(pA);if(pl>1e-3)pol+=al*.25*pA/pl;float pb=length(pB);if(pb>1e-3)pol+=(.3+al)*pB/pb;
+ pol=rot(pol,turn*.12+(rn2(id,step+77u)-.5)*.08);pol/=max(length(pol),1e-4);
+ // ---- força própria (sempre relativa ao que a célula sente) ----
+ float fl=length(fv);vec2 fvn=fl>1e-3?fv/fl:vec2(0.);
+ vec2 Fs=tF*gSn+tC*clamp(length(comN)*2.,0.,1.)*(length(comN)>1e-4?normalize(comN):vec2(0.))+tP*pol+tH*fvn;
+ float fm=length(Fs);if(fm>1.3)Fs*=1.3/fm;Fs*=fs;
+ vel=vel*fric+(fP*.25+Fs)*dt;float spd=length(vel);if(spd>.6)vel*=.6/spd;
+ pos=fract(pos+vel*UW*dt+1.);
+ // ---- energia ----
+ float gain=Y*eatR*fd.r*eat*(1.-.85*nArm)/(1.+eatR*fd.a);
+ en+=gain-c0-cArm*nArm-cAtk*nAtk-cMove*dot(Fs,Fs)/(fs*fs)-cSpace*nCtr*nCtr+atkR*(.5*gainA-dmg)+shareR*flow;
+ en=min(en,3.);
+ vec2 dm=pos-mouse.xy;dm-=round(dm);if(mouse.z>0.&&length(dm)<mouse.z)en=-1.;
+ // filho: se a vaga mapeada estiver livre, paga metade
+ uint chi=((id-Bm)*Ainv)&M;if(s1.w>=5.&&texelFetch(S1,ix(chi),0).x<=0.)en*=.5;
+ bool ws=en>thr&&wSplit>.5&&dN<6.;bool wa=wAtt>.5&&nb<2.5;
+ h+=sigR*(ht-h);mem+=.1*(memT-mem);
+ if(en<=0.){o0=vec4(pos,0,0);o1=vec4(-.5,0.,hue,0.);o2=vec4(0.);o3=vec4(0.);return;}
+ o0=vec4(pos,vel);o1=vec4(en,mix(ctr,nCtr,.25),hue,nArm+(ws?(wa?20.:10.):0.));o2=vec4(h,mem);o3=vec4(pol,nAtk,nGlue+(wDet>.9?2.:0.));}`);
+
+// ---------- render ----------
+const drawP=prog(`uniform sampler2D S0,S1,S2,S3;uniform int SZ;uniform vec2 center;uniform float zoom,asp,psz,gmode;flat out vec4 col;
+vec3 hsv(float h,float s,float v){vec3 k=clamp(abs(fract(h+vec3(0.,2./3.,1./3.))*6.-3.)-1.,0.,1.);return v*mix(vec3(1.),k,s);}
+void main(){ivec2 ij=ivec2(gl_VertexID%SZ,gl_VertexID/SZ);vec4 s0=texelFetch(S0,ij,0),s1=texelFetch(S1,ij,0),s2=texelFetch(S2,ij,0),s3=texelFetch(S3,ij,0);
+ vec2 d=s0.xy-center;d-=round(d);float arm=s1.w>=5.?mod(s1.w,10.):s1.w;
+ vec3 c=hsv(s1.z+.3*s2.x,.78+.22*clamp(.5+.5*s2.y,0.,1.),.6+.4*clamp(.5+.5*s2.z,0.,1.));
+ c=mix(c,vec3(1.,.97,.92),arm*.6);c=mix(c,vec3(1.,.15,.25),s3.z*s3.z*.5);
+ c*=.55+.45*clamp(s1.x,0.,1.5)/1.5;col=vec4(c,1.);
+ gl_Position=vec4(d.x*2.*zoom*asp,d.y*2.*zoom,0,1);if(s1.x<=0.)gl_Position=vec4(9,9,9,1);gl_PointSize=psz*gmode;}`,
+`flat in vec4 col;out vec4 o;uniform float gmode;void main(){vec2 p=gl_PointCoord*2.-1.;float d=length(p);
+ if(gmode>1.5){o=vec4(col.rgb*.06*exp(-d*d*4.),1.);return;}
+ float z=sqrt(max(1.-d*d,0.));o=vec4(col.rgb*(.75+.35*z)+.12*pow(z,10.),smoothstep(1.,.7,d));}`);
+const lineP=prog(`uniform sampler2D S0,S1,S2,BD;uniform int SZ;uniform vec2 center;uniform float zoom,asp;flat out vec4 col;
+vec3 hsv(float h,float s,float v){vec3 k=clamp(abs(fract(h+vec3(0.,2./3.,1./3.))*6.-3.)-1.,0.,1.);return v*mix(vec3(1.),k,s);}
+void main(){int i=gl_VertexID/6,k=(gl_VertexID/2)%3,e=gl_VertexID&1;ivec2 ij=ivec2(i%SZ,i/SZ);vec4 s0=texelFetch(S0,ij,0),s1=texelFetch(S1,ij,0),b=texelFetch(BD,ij,0);
+ float j=b[k];gl_Position=vec4(9,9,9,1);col=vec4(0.);if(s1.x<=0.||j<0.)return;ivec2 jp=ivec2(int(j)%SZ,int(j)/SZ);vec2 q=texelFetch(S0,jp,0).xy;
+ vec2 d=q-s0.xy;d-=round(d);vec2 p=s0.xy-center;p-=round(p);p+=(e==1?d*.5:vec2(0.));
+ col=vec4(hsv(s1.z+.3*texelFetch(S2,ij,0).x,.5,1.),.55);gl_Position=vec4(p.x*2.*zoom*asp,p.y*2.*zoom,0,1);}`,
+`flat in vec4 col;out vec4 o;void main(){o=col;}`);
+const hazeP=prog(QV,`in vec2 uv;out vec4 o;uniform sampler2D FD;uniform vec2 center;uniform float zoom,asp,k;
+void main(){vec2 n=uv*2.-1.;vec2 w=center+n/(2.*zoom*vec2(asp,1.));vec4 f=texture(FD,w);
+ o=vec4(vec3(.05,.18,.22)*k*clamp(f.r,0.,1.5)+vec3(.02,.03,.08)*k*clamp(f.g*3.,0.,1.),1.);}`);
+
+function tex(w,h,fmt,fil=gl.NEAREST){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texStorage2D(gl.TEXTURE_2D,1,fmt,w,h);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,fil);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,fil);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.REPEAT);return t}
+function fbo(ts){const f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);ts.forEach((t,i)=>gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0+i,gl.TEXTURE_2D,t,0));
+ gl.drawBuffers(ts.map((_,i)=>gl.COLOR_ATTACHMENT0+i));if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw new Error('fbo incompleto');return f}
+const vao=gl.createVertexArray();gl.bindVertexArray(vao);
+const mulberry=a=>()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+function modinv(a){let x=1n,A=BigInt(a),m=1n<<32n;for(let i=0;i<5;i++)x=(x*(2n-A*x))%m;return Number(x)}
+const AMUL=0x9E3779B1>>>0,AINV=modinv(AMUL)>>>0;
+function gauss(r){return Math.sqrt(-2*Math.log(r()+1e-9))*Math.cos(2*Math.PI*r())}
+let BDT,BDF,bdi=0,SS,SF,BRN,BRF,GRID,PREV,PF,FDT,FDF,DNT,DNF,step=0,si=0,bi=0,fi=0,pSpawn=0,SRC=[],rng,seed,feed={x:0,y:0,on:0},pop=0;
+function makeSources(r){SRC=[];for(let k=0;k<10;k++)SRC.push({x:r(),y:r(),ax:.15+.3*r(),ay:.15+.3*r(),fx:(.4+r())*1e-4*(r()<.5?-1:1),fy:(.4+r())*1e-4*(r()<.5?-1:1),ph:r()*6.28,
+ per:(1500+3000*r()),pph:r()*6.28,w:P.srcW*(.6+.9*r()),a:P.srcA*(.6+.8*r()),on:k<P.nsrc})}
+function srcUniform(){const a=new Float32Array(40);SRC.forEach((s,k)=>{if(!s.on)return;const t=step;
+ const x=s.x+s.ax*Math.sin(t*s.fx*6.28+s.ph),y=s.y+s.ay*Math.sin(t*s.fy*6.28+s.ph*1.7);
+ const pulse=.65+.45*Math.sin(t/s.per*6.28+s.pph);       // estações: pulsa, some, volta
+ a[k*4]=((x%1)+1)%1;a[k*4+1]=((y%1)+1)%1;a[k*4+2]=s.a*Math.min(1,pulse);a[k*4+3]=s.w});return a}
+function init(sd){
+  seed=sd;const r=mulberry(sd);rng=r;
+  const mk=()=>[0,1,2,3].map(()=>tex(SZ,SZ,gl.RGBA32F));SS=[mk(),mk()];SF=SS.map(fbo);
+  BRN=[0,1].map(()=>tex(SZ*BX,SZ*BY,gl.RGBA16F));BRF=BRN.map(t=>fbo([t]));
+  GRID=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D_ARRAY,GRID);gl.texStorage3D(gl.TEXTURE_2D_ARRAY,1,gl.R32F,GD,GD,KS);
+  for(const p of[gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D_ARRAY,p,gl.NEAREST);
+  PREV=[tex(GD,GD,gl.R32F),tex(GD,GD,gl.R32F)];PF=[0,1].map(()=>gl.createFramebuffer());
+  BDT=[0,1].map(()=>tex(SZ,SZ,gl.RGBA32F));BDF=BDT.map(t=>fbo([t]));bdi=0;
+  FDT=[0,1].map(()=>tex(FG,FG,gl.RGBA16F,gl.LINEAR));FDF=FDT.map(t=>fbo([t]));DNT=tex(FG,FG,gl.RGBA16F);DNF=fbo([DNT]);
+  makeSources(r);
+  // comida inicial = capacidade das fontes (mundo verde e vazio)
+  const fd=new Float32Array(FG*FG*4),su=srcUniform();
+  for(let y=0;y<FG;y++)for(let x=0;x<FG;x++){let cap=0;for(let k=0;k<10;k++){if(!su[k*4+2])continue;let dx=(x+.5)/FG-su[k*4],dy=(y+.5)/FG-su[k*4+1];dx-=Math.round(dx);dy-=Math.round(dy);cap+=su[k*4+2]*Math.exp(-(dx*dx+dy*dy)/(2*su[k*4+3]**2))}
+   const o=(y*FG+x)*4;fd[o]=Math.min(cap,1.2);fd[o+1]=cap*.5;fd[o+2]=cap}
+  const fh=new Uint16Array(fd.length);for(let i=0;i<fd.length;i++)fh[i]=f2h(fd[i]);
+  for(const t of FDT){gl.bindTexture(gl.TEXTURE_2D,t);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,FG,FG,gl.RGBA,gl.HALF_FLOAT,fh)}
+  const d0=new Float32Array(N*4),d1=new Float32Array(N*4),d2=new Float32Array(N*4),d3=new Float32Array(N*4);
+  const tw=SZ*BX,th=SZ*BY,bw=new Float32Array(tw*th*4);
+  // fundadores: cada um com um cérebro e um temperamento próprio
+  const U=(a,b)=>a+(b-a)*r();
+  let arch=0;const mkBrain=()=>{const f=new Float32Array(80*4);for(let i=0;i<80*4;i++)f[i]=gauss(r)*P.w0*(i>=70*4?.5:1);
+   const B=(o,v)=>{f[(70+(o>>2))*4+(o&3)]=v};
+   for(let h=0;h<8;h++){f[(h*16+10)]*=3;f[(h*16+14)]*=2.5;f[(h*16+15)]*=2}   // borda, estranhos e dor pesam mais
+   B(0,U(.3,1.5));B(1,U(-.5,1));B(2,U(-1,1));B(3,U(-1,1.5));B(4,U(-1,1));B(5,U(-1,1));
+   for(let o=6;o<9;o++)B(o,U(-1.5,1.5));B(10,U(1,2.5));B(11,U(-4,-2));B(12,U(-3,-1));B(13,U(.5,2));B(14,U(-1,1));B(15,U(2,3));B(16,U(-1,3));B(17,U(-4,-1.5));
+   const ar=arch%5;
+   if(ar===1){B(11,U(1.5,3));B(4,U(1.5,2.5));B(15,U(-.5,.5));B(2,U(.5,1.5));B(3,U(1.5,3));B(0,U(0,.5))}      // predador em bando
+   if(ar===2){B(2,U(1.2,2));B(3,U(2,3.5));B(10,U(2,3));B(5,U(-.6,.6))}                                     // nadador coeso
+   if(ar===3){B(12,U(-.5,.8));B(10,U(2.5,3.5));B(14,U(-3,-1))}                                              // couraçado / vesículas
+   if(ar===4){B(1,U(1,2));B(10,U(2.5,3.5));B(5,U(1,2))}                                                     // redemoinho (gira)
+   return f};
+  const putBrain=(a,f,mut)=>{const ax=(a%SZ)*BX,ay=Math.floor(a/SZ)*BY;for(let b=0;b<80;b++){const o=((ay+(b>>3))*tw+ax+(b&7))*4;for(let k=0;k<4;k++)bw[o+k]=f[b*4+k]+(mut&&r()<.05?gauss(r)*P.sm:0)}};
+  const NF=P.founders|0,slots=[...Array(N).keys()];for(let i=N-1;i>0;i--){const j=Math.floor(r()*(i+1));[slots[i],slots[j]]=[slots[j],slots[i]]}
+  let si0=0;
+  const su0=srcUniform();for(let f=0;f<NF;f++){arch=f;const sk=f%P.nsrc,B=mkBrain(),hue=(f/NF+r()*.05)%1,cx=(su0[sk*4]+gauss(r)*su0[sk*4+3]*1.2+1)%1,cy=(su0[sk*4+1]+gauss(r)*su0[sk*4+3]*1.2+1)%1,hs=[U(-1,1),U(-1,1),U(-1,1)];
+   for(let k=0;k<P.fsize;k++){const i=slots[si0++];const a=r()*6.28,rr=Math.sqrt(r())*Math.sqrt(P.fsize/3.14)*1.1*UW;
+    d0[i*4]=(cx+Math.cos(a)*rr+1)%1;d0[i*4+1]=(cy+Math.sin(a)*rr+1)%1;
+    d1[i*4]=.6+.4*r();d1[i*4+2]=hue;for(let c=0;c<3;c++)d2[i*4+c]=hs[c];const pa=r()*6.28;d3[i*4]=Math.cos(pa);d3[i*4+1]=Math.sin(pa);d3[i*4+3]=.5;
+    putBrain(i,B,true)}}
+  const up=(t,a)=>{gl.bindTexture(gl.TEXTURE_2D,t);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,SZ,SZ,gl.RGBA,gl.FLOAT,a)};
+  [0,1,2,3].forEach(k=>up(SS[0][k],[d0,d1,d2,d3][k]));{const bb=new Float32Array(N*4).fill(-1);up(BDT[0],bb);up(BDT[1],bb)}si=0;step=0;bi=0;fi=0;pSpawn=0;pop=NF*P.fsize;
+  const bh=new Uint16Array(bw.length);for(let i=0;i<bw.length;i++)bh[i]=f2h(bw[i]);
+  gl.bindTexture(gl.TEXTURE_2D,BRN[0]);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,tw,th,gl.RGBA,gl.HALF_FLOAT,bh);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);
+}
+const _f=new Float32Array(1),_i=new Uint32Array(_f.buffer);
+function f2h(v){_f[0]=v;const x=_i[0],s=(x>>>16)&0x8000;let e=((x>>>23)&0xff)-112,m=x&0x7fffff;if(e<=0)return s;if(e>=31)return s|0x7c00;return s|(e<<10)|(m>>>13)}
+function T(p,u,t,n,target=gl.TEXTURE_2D){gl.activeTexture(gl.TEXTURE0+u);gl.bindTexture(target,t);gl.uniform1i(p.u[n],u)}
+let cam={on:q('cam',1),tx:.5,ty:.5,last:0};
+let view={cx:.5,cy:.5,zoom:q('z',Math.max(1,L/260))},mouse={x:0,y:0,kill:0};
+function buildGrid(S){
+  gl.viewport(0,0,GD,GD);gl.enable(gl.BLEND);gl.blendEquation(gl.MIN);gl.blendFunc(gl.ONE,gl.ONE);
+  let rd=0;
+  gl.bindFramebuffer(gl.FRAMEBUFFER,PF[0]);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,PREV[0],0);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT1,gl.TEXTURE_2D,null,0);gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+  gl.disable(gl.BLEND);gl.clearBufferfv(gl.COLOR,0,[-1,0,0,0]);gl.enable(gl.BLEND);
+  gl.useProgram(gridP);gl.uniform1i(gridP.u.SZ,SZ);gl.uniform1i(gridP.u.GD,GD);
+  for(let s=0;s<KS;s++){const wr=1-rd;
+    gl.bindFramebuffer(gl.FRAMEBUFFER,PF[1]);gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,GRID,0,s);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT1,gl.TEXTURE_2D,PREV[wr],0);gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);
+    gl.disable(gl.BLEND);gl.clearBufferfv(gl.COLOR,0,[1e9,0,0,0]);gl.clearBufferfv(gl.COLOR,1,[1e9,0,0,0]);gl.enable(gl.BLEND);
+    T(gridP,0,S[0],'S0');T(gridP,1,S[1],'S1');T(gridP,2,PREV[rd],'PREV');
+    gl.drawArrays(gl.POINTS,0,N);rd=wr}
+  gl.blendEquation(gl.FUNC_ADD);gl.disable(gl.BLEND);
+}
+function common(p,S){T(p,0,S[0],'S0');T(p,1,S[1],'S1');T(p,5,S[2],'S2');T(p,6,S[3],'S3');T(p,7,BRN[bi],'BR');
+  const Bm=((step*2654435761)>>>0)^0x5bd1e995;gl.uniform1i(p.u.SZ,SZ);gl.uniform1ui(p.u.step,step);gl.uniform1ui(p.u.A,AMUL);gl.uniform1ui(p.u.Bm,Bm>>>0);gl.uniform1f(p.u.pSpawn,pSpawn)}
+let rbuf=null,rfb=null;
+function readS(k,buf){if(!rfb)rfb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,rfb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,SS[si][k],0);gl.readPixels(0,0,SZ,SZ,gl.RGBA,gl.FLOAT,buf);return buf}
+function census(){if(!rbuf)rbuf=new Float32Array(N*4);readS(1,rbuf);let a=0;for(let i=0;i<N;i++)if(rbuf[i*4]>0)a++;return a}
+function simStep(){
+  if(step%60===0){pop=census();pSpawn=pop<N*.002?.0005:0}
+  const S=SS[si],sn=1-si;
+  buildGrid(S);
+  // densidade/cadáveres
+  gl.bindFramebuffer(gl.FRAMEBUFFER,DNF);gl.viewport(0,0,FG,FG);gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
+  gl.useProgram(splatP);T(splatP,0,S[0],'S0');T(splatP,1,S[1],'S1');gl.uniform1i(splatP.u.SZ,SZ);gl.drawArrays(gl.POINTS,0,N);gl.disable(gl.BLEND);
+  // comida
+  gl.bindFramebuffer(gl.FRAMEBUFFER,FDF[1-fi]);gl.useProgram(foodP);T(foodP,0,FDT[fi],'FD');T(foodP,1,DNT,'DN');gl.uniform1i(foodP.u.FG,FG);
+  gl.uniform4fv(foodP.u.src,srcUniform());for(const k of['eatR','regrow','decay','corpse','smell'])gl.uniform1f(foodP.u[k],P[k]);
+  gl.uniform4f(foodP.u.feed,feed.x,feed.y,feed.on?.02:0,feed.on?3:0);gl.drawArrays(gl.TRIANGLES,0,3);fi=1-fi;
+  // cérebros
+  gl.bindFramebuffer(gl.FRAMEBUFFER,BRF[1-bi]);gl.viewport(0,0,SZ*BX,SZ*BY);gl.useProgram(brainP);common(brainP,S);
+  gl.uniform1f(brainP.u.pm,P.pm);gl.uniform1f(brainP.u.sm,P.sm);gl.uniform1f(brainP.u.w0,P.w0);gl.drawArrays(gl.TRIANGLES,0,3);
+  // ligações
+  gl.bindFramebuffer(gl.FRAMEBUFFER,BDF[1-bdi]);gl.viewport(0,0,SZ,SZ);gl.useProgram(bondP);common(bondP,S);T(bondP,3,BDT[bdi],'BD');
+  gl.uniform1ui(bondP.u.Ainv,AINV);gl.uniform1f(bondP.u.invU,L);gl.drawArrays(gl.TRIANGLES,0,3);bdi=1-bdi;
+  // estado
+  gl.bindFramebuffer(gl.FRAMEBUFFER,SF[sn]);gl.viewport(0,0,SZ,SZ);gl.useProgram(dynP);common(dynP,S);T(dynP,3,GRID,'GR',gl.TEXTURE_2D_ARRAY);T(dynP,4,FDT[fi],'FD');T(dynP,8,BDT[bdi],'BD');gl.uniform1f(dynP.u.bondK,P.bondK);gl.uniform1f(dynP.u.musc,P.musc);
+  const u=dynP.u;gl.uniform1ui(u.Ainv,AINV);gl.uniform1i(u.GD,GD);gl.uniform1i(u.KS,KS);gl.uniform1i(u.FG,FG);gl.uniform1f(u.invU,L);gl.uniform1f(u.UW,UW);
+  for(const k of['rep','adh','fs','fric','c0','cArm','cAtk','cMove','cSpace','eatR','Y','atkR','shareR','thr','drift','sigR','kinT','dt'])gl.uniform1f(u[k],P[k]);
+  gl.uniform3f(u.mouse,mouse.x,mouse.y,mouse.kill);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+  si=sn;bi=1-bi;step++;
+}
+function draw(){camUpdate();
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,VW,VH);gl.disable(gl.BLEND);
+  gl.useProgram(hazeP);T(hazeP,0,FDT[fi],'FD');gl.uniform2f(hazeP.u.center,view.cx,view.cy);gl.uniform1f(hazeP.u.zoom,view.zoom);gl.uniform1f(hazeP.u.asp,VH/VW);gl.uniform1f(hazeP.u.k,P.haze);gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.enable(gl.BLEND);gl.useProgram(drawP);const S=SS[si];T(drawP,0,S[0],'S0');T(drawP,1,S[1],'S1');T(drawP,2,S[2],'S2');T(drawP,3,S[3],'S3');gl.uniform1i(drawP.u.SZ,SZ);
+  gl.uniform2f(drawP.u.center,view.cx,view.cy);gl.uniform1f(drawP.u.zoom,view.zoom);gl.uniform1f(drawP.u.asp,VH/VW);
+  const ps=Math.max(1.5,Math.min(40,UW*VH*view.zoom*P.psz));gl.uniform1f(drawP.u.psz,ps);
+  if(P.lines>0){gl.blendFunc(gl.SRC_ALPHA,gl.ONE);gl.useProgram(lineP);T(lineP,0,S[0],'S0');T(lineP,1,S[1],'S1');T(lineP,2,S[2],'S2');T(lineP,3,BDT[bdi],'BD');gl.uniform1i(lineP.u.SZ,SZ);
+   gl.uniform2f(lineP.u.center,view.cx,view.cy);gl.uniform1f(lineP.u.zoom,view.zoom);gl.uniform1f(lineP.u.asp,VH/VW);gl.drawArrays(gl.LINES,0,N*6);gl.useProgram(drawP);T(drawP,3,S[3],'S3')}
+  if(P.glow>0){gl.blendFunc(gl.ONE,gl.ONE);gl.uniform1f(drawP.u.gmode,Math.min(5,Math.max(2,60/ps)));gl.drawArrays(gl.POINTS,0,N)}
+  gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.uniform1f(drawP.u.gmode,1);gl.drawArrays(gl.POINTS,0,N);gl.disable(gl.BLEND);
+}
+function camUpdate(){if(!cam.on)return;
+ if(step-cam.last>=90||cam.last>step){cam.last=step;gl.bindFramebuffer(gl.FRAMEBUFFER,DNF);const b=new Float32Array(FG*FG*4);gl.readPixels(0,0,FG,FG,gl.RGBA,gl.FLOAT,b);
+  // densidade suavizada em blocos; escolhe o bloco mais vivo, preferindo perto da câmera atual
+  const B=16,cs=FG/B,g=new Float32Array(B*B);for(let y=0;y<FG;y++)for(let x=0;x<FG;x++)g[Math.floor(y/cs)*B+Math.floor(x/cs)]+=b[(y*FG+x)*4];
+  let best=-1,bx=0,by=0;for(let j=0;j<B;j++)for(let i=0;i<B;i++){let v=0;for(let dj=-1;dj<=1;dj++)for(let di=-1;di<=1;di++)v+=g[((j+dj+B)%B)*B+(i+di+B)%B]*(di||dj?.5:1);
+   let dx=(i+.5)/B-view.cx,dy=(j+.5)/B-view.cy;dx-=Math.round(dx);dy-=Math.round(dy);v*=1/(1+6*Math.hypot(dx,dy));if(v>best){best=v;bx=(i+.5)/B;by=(j+.5)/B}}
+  if(best>0){cam.tx=bx;cam.ty=by;if(cam.jump){view.cx=bx;view.cy=by;cam.jump=0}}}
+ let dx=cam.tx-view.cx,dy=cam.ty-view.cy;dx-=Math.round(dx);dy-=Math.round(dy);view.cx=((view.cx+dx*.01)%1+1)%1;view.cy=((view.cy+dy*.01)%1+1)%1}
+function snap(){const o={};for(let k=0;k<4;k++)o['s'+k]=readS(k,new Float32Array(N*4));if(!rfb)rfb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,rfb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,BDT[bdi],0);o.s4=new Float32Array(N*4);gl.readPixels(0,0,SZ,SZ,gl.RGBA,gl.FLOAT,o.s4);return o}
+let fpsT=performance.now(),fc=0,sc0=0,sps=0;
+function loop(){if(!Q.get('nodraw')){for(let i=0;i<SPF;i++)simStep();draw();fc++;
+  const n=performance.now();if(n-fpsT>700){sps=(step-sc0)*1000/(n-fpsT);fc=0;sc0=step;fpsT=n;
+   document.getElementById('hud').textContent=`células ${pop}  ·  passo ${step}  ·  ${sps.toFixed(0)} passos/s`}}
+  requestAnimationFrame(loop)}
+// ---- interação ----
+const toWorld=e=>{const r=cv.getBoundingClientRect();const x=(e.clientX-r.left)/r.width-.5,y=.5-(e.clientY-r.top)/r.height;return[((view.cx+x*(r.width/r.height)/view.zoom)%1+1)%1,((view.cy+y/view.zoom)%1+1)%1]};
+let tool='feed',drag=null,painting=false;cv.oncontextmenu=e=>e.preventDefault();
+const ptrs=new Map();let pinch=null;
+function applyTool(w){if(tool==='erase'){mouse.kill=P.erase/Math.sqrt(view.zoom);mouse.x=w[0];mouse.y=w[1]}else if(tool==='feed'){feed.x=w[0];feed.y=w[1];feed.on=1}}
+function stopTool(){mouse.kill=0;feed.on=0;painting=false}
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
+ if(ptrs.size===2){stopTool();setCam(0);const[a,b]=[...ptrs.values()];pinch={d:Math.hypot(a.x-b.x,a.y-b.y)||1,zoom:view.zoom,cx:view.cx,cy:view.cy,mx:(a.x+b.x)/2,my:(a.y+b.y)/2};return}
+ if(e.button!==0||tool==='move'){setCam(0);drag={x:e.clientX,y:e.clientY,cx:view.cx,cy:view.cy};return}
+ painting=true;applyTool(toWorld(e))};
+cv.onpointermove=e=>{if(ptrs.has(e.pointerId))ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});const r=cv.getBoundingClientRect();
+ if(pinch&&ptrs.size>=2){const[a,b]=[...ptrs.values()];const d=Math.hypot(a.x-b.x,a.y-b.y)||1;view.zoom=Math.min(80,Math.max(1,pinch.zoom*d/pinch.d));
+  view.cx=pinch.cx-((a.x+b.x)/2-pinch.mx)/r.height/view.zoom;view.cy=pinch.cy+((a.y+b.y)/2-pinch.my)/r.height/view.zoom;return}
+ if(drag){view.cx=drag.cx-(e.clientX-drag.x)/r.height/view.zoom;view.cy=drag.cy+(e.clientY-drag.y)/r.height/view.zoom}
+ else if(painting)applyTool(toWorld(e))};
+const upH=e=>{if(e&&e.pointerId!==undefined)ptrs.delete(e.pointerId);if(ptrs.size<2)pinch=null;drag=null;stopTool()};cv.onpointerup=upH;cv.onpointercancel=upH;
+cv.onwheel=e=>{e.preventDefault();view.zoom=Math.min(80,Math.max(1,view.zoom*Math.exp(-e.deltaY*.0015)))};
+function setTool(t){tool=t;document.querySelectorAll('#tools button[data-t]').forEach(b=>b.classList.toggle('on',b.dataset.t===t))}
+document.querySelectorAll('#tools button[data-t]').forEach(b=>b.onclick=()=>setTool(b.dataset.t));
+document.getElementById('rst').onclick=()=>init((Math.random()*1e6)|0);
+const fb=document.getElementById('food');const updFood=()=>fb.textContent=P.haze>0?'comida: ver':'comida: oculta';fb.onclick=()=>{P.haze=P.haze>0?0:.5;updFood()};updFood();
+const cb=document.getElementById('cam');function setCam(v){cam.on=v;cam.last=-1e9;cam.jump=1;cb.classList.toggle('on',!!v);cb.textContent=v?'câmera: segue':'câmera: livre'}cb.onclick=()=>setCam(cam.on?0:1);setCam(cam.on);
+const lb=document.getElementById('lin');lb.classList.toggle('on',P.lines>0);lb.onclick=()=>{P.lines=P.lines>0?0:1;lb.classList.toggle('on',P.lines>0)};
+document.getElementById('ui').onclick=()=>document.body.classList.toggle('hide');
+addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();init((Math.random()*1e6)|0)}else if(e.key==='h'||e.key==='H')document.body.classList.toggle('hide')});
+function foodRead(){gl.bindFramebuffer(gl.FRAMEBUFFER,FDF[fi]);const b=new Float32Array(FG*FG*4);gl.readPixels(0,0,FG,FG,gl.RGBA,gl.FLOAT,b);return b}
+window.__dbg={foodRead,FG,draw,run:k=>{for(let i=0;i<k;i++)simStep();gl.finish()},snap,census,get step(){return step},view,P,L,N,SZ,init,get pop(){return pop},feed,mouse};
+try{init(q('seed',(Math.random()*1e6)|0));loop()}catch(e){document.getElementById('err').textContent=e.message;console.log(e.message)}
+</script></body></html>
+
+</body></html>

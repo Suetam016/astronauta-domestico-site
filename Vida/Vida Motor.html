@@ -1,0 +1,114 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1"><style>:root{color-scheme:light}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Vida Motor</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#000;--fg:#cfe;--dim:#7a8;color-scheme:dark}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:12px ui-monospace,Menlo,monospace;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#hud{position:fixed;left:max(10px,env(safe-area-inset-left,0px));top:calc(8px + env(safe-area-inset-top,0px));background:#000a;padding:6px 8px;border-radius:6px;white-space:pre;pointer-events:none}
+#err{position:fixed;inset:auto 10px 10px 10px;color:#f88;white-space:pre-wrap}
+body.hide #hud{display:none}
+</style>
+<canvas id="cv"></canvas><div id="hud"></div><div id="err"></div>
+<script>
+const Q=new URLSearchParams(location.search),q=(k,d)=>Q.has(k)?+Q.get(k):d;
+const err=m=>{document.getElementById('err').textContent+=m+'\n'};
+(async()=>{
+if(!navigator.gpu){err('Este navegador não tem WebGPU. Use o Chrome atualizado no computador.');return}
+const ad=await navigator.gpu.requestAdapter({powerPreference:'high-performance'});if(!ad){err('Sem adaptador WebGPU');return}
+const dev=await ad.requestDevice({requiredLimits:{maxStorageBufferBindingSize:ad.limits.maxStorageBufferBindingSize,maxBufferSize:ad.limits.maxBufferSize}});
+dev.lost.then(i=>err('GPU perdida: '+i.message));dev.addEventListener('uncapturederror',e=>err('GPU: '+e.error.message));
+const LOGN=q('n',19),N=1<<LOGN,K=q('k',6),DENS=q('dens',1.15),RI=q('ri',4),L=Math.sqrt(N/DENS),GD=Math.floor(L/RI),NCELL=GD*GD,CS=L/GD;
+let seed=q('seed',7);const rng=()=>{seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+const P={beta:q('beta',.3),fric:q('fric',.86),force:q('force',.06),rep:q('rep',2),expo:q('expo',1.2),psz:q('psz',1.1)};
+// ---- buffers ----
+const SB=GPUBufferUsage.STORAGE,CD=GPUBufferUsage.COPY_DST,CSRC=GPUBufferUsage.COPY_SRC;
+const mk=(size,u=SB|CD)=>dev.createBuffer({size,usage:u});
+const bP=mk(N*16),bP2=mk(N*16),bT=mk(N*4),bT2=mk(N*4),bCell=mk(N*4),bCnt=mk(NCELL*4),bOff=mk((NCELL+1)*4),bCur=mk(NCELL*4);
+const bU=dev.createBuffer({size:256,usage:GPUBufferUsage.UNIFORM|CD}),bM=mk(K*K*4);
+{const p=new Float32Array(N*4),t=new Uint32Array(N);for(let i=0;i<N;i++){p[i*4]=rng()*L;p[i*4+1]=rng()*L;t[i]=Math.floor(rng()*K)}dev.queue.writeBuffer(bP,0,p);dev.queue.writeBuffer(bT,0,t)}
+const M=new Float32Array(K*K);const newM=()=>{for(let i=0;i<K*K;i++)M[i]=rng()*2-1;dev.queue.writeBuffer(bM,0,M)};newM();
+const U=new ArrayBuffer(256),Uf=new Float32Array(U),Uu=new Uint32Array(U);
+function upU(){Uu[0]=N;Uu[1]=GD;Uu[2]=K;Uu[3]=NCELL;Uf[4]=L;Uf[5]=CS;Uf[6]=RI;Uf[7]=P.beta;Uf[8]=P.fric;Uf[9]=P.force;Uf[10]=view.cx;Uf[11]=view.cy;Uf[12]=view.zoom;Uf[13]=innerHeight/innerWidth;Uf[14]=P.psz;Uf[15]=P.expo;Uf[16]=cv.height;Uf[17]=P.rep;dev.queue.writeBuffer(bU,0,U)}
+const HDR=`struct U{n:u32,gd:u32,k:u32,ncell:u32,L:f32,cs:f32,ri:f32,beta:f32,fric:f32,force:f32,cx:f32,cy:f32,zoom:f32,asp:f32,psz:f32,expo:f32,H:f32,rep:f32};@group(0)@binding(0)var<uniform>u:U;
+fn cellOf(p:vec2f)->u32{let c=vec2u(clamp(vec2i(floor(p/u.cs)),vec2i(0),vec2i(i32(u.gd)-1)));return c.x+c.y*u.gd;}`;
+const mod=c=>dev.createShaderModule({code:HDR+c});
+const cp=(code,ep='main')=>dev.createComputePipeline({layout:'auto',compute:{module:mod(code),entryPoint:ep}});
+const pCount=cp(`@group(0)@binding(1)var<storage,read>P:array<vec4f>;@group(0)@binding(2)var<storage,read_write>cnt:array<atomic<u32>>;@group(0)@binding(3)var<storage,read_write>cell:array<u32>;
+@compute @workgroup_size(256)fn main(@builtin(global_invocation_id)g:vec3u){let i=g.x;if(i>=u.n){return;}let c=cellOf(P[i].xy);cell[i]=c;atomicAdd(&cnt[c],1u);}`);
+const pScan=cp(`@group(0)@binding(1)var<storage,read_write>cnt:array<u32>;@group(0)@binding(2)var<storage,read_write>off:array<u32>;var<workgroup>s:array<u32,256>;
+@compute @workgroup_size(256)fn main(@builtin(local_invocation_id)l:vec3u){let per=(u.ncell+255u)/256u;let a=l.x*per;let b=min(a+per,u.ncell);var t=0u;for(var c=a;c<b;c++){t+=cnt[c];}s[l.x]=t;workgroupBarrier();
+ for(var o=1u;o<256u;o*=2u){var v=0u;if(l.x>=o){v=s[l.x-o];}workgroupBarrier();s[l.x]+=v;workgroupBarrier();}
+ var run=s[l.x]-t;for(var c=a;c<b;c++){off[c]=run;run+=cnt[c];cnt[c]=0u;}if(l.x==255u){off[u.ncell]=s[255];}}`);
+const pScat=cp(`@group(0)@binding(1)var<storage,read>P:array<vec4f>;@group(0)@binding(2)var<storage,read>T:array<u32>;@group(0)@binding(3)var<storage,read>cell:array<u32>;@group(0)@binding(4)var<storage,read>off:array<u32>;
+@group(0)@binding(5)var<storage,read_write>cur:array<atomic<u32>>;@group(0)@binding(6)var<storage,read_write>P2:array<vec4f>;@group(0)@binding(7)var<storage,read_write>T2:array<u32>;
+@compute @workgroup_size(256)fn main(@builtin(global_invocation_id)g:vec3u){let i=g.x;if(i>=u.n){return;}let c=cell[i];let d=off[c]+atomicAdd(&cur[c],1u);P2[d]=P[i];T2[d]=T[i];}`);
+const pForce=cp(`@group(0)@binding(1)var<storage,read>P2:array<vec4f>;@group(0)@binding(2)var<storage,read>T2:array<u32>;@group(0)@binding(3)var<storage,read>off:array<u32>;@group(0)@binding(4)var<storage,read>M:array<f32>;
+@group(0)@binding(5)var<storage,read_write>P:array<vec4f>;@group(0)@binding(6)var<storage,read_write>T:array<u32>;
+fn fpl(r:f32,a:f32)->f32{if(r<u.beta){return (r/u.beta-1.)*u.rep;}if(r<1.){return a*(1.-abs(2.*r-1.-u.beta)/(1.-u.beta));}return 0.;}
+@compute @workgroup_size(128)fn main(@builtin(global_invocation_id)g:vec3u){let i=g.x;if(i>=u.n){return;}let me=P2[i];let t=T2[i];var p=me.xy;var v=me.zw;
+ let gc=vec2i(floor(p/u.cs));let gd=i32(u.gd);var f=vec2f(0.);let ri2=u.ri*u.ri;
+ for(var oy=-1;oy<=1;oy++){for(var ox=-1;ox<=1;ox++){let cc=(gc+vec2i(ox,oy)+gd)%gd;let c=u32(cc.x)+u32(cc.y)*u.gd;let a0=off[c];let a1=off[c+1u];
+  for(var j=a0;j<a1;j++){if(j==i){continue;}var d=P2[j].xy-p;d-=u.L*round(d/u.L);let r2=dot(d,d);if(r2>=ri2||r2<1e-8){continue;}let r=sqrt(r2);
+   f+=d/r*fpl(r/u.ri,M[t*u.k+T2[j]]);}}}
+ v=v*u.fric+f*u.force;let sp=length(v);if(sp>1.){v/=sp;}p+=v;p-=u.L*floor(p/u.L);P[i]=vec4f(p,v);T[i]=t;}`);
+const BG=(pl,bufs)=>dev.createBindGroup({layout:pl.getBindGroupLayout(0),entries:[bU,...bufs].map((b,i)=>({binding:i,resource:{buffer:b}}))});
+const gCount=BG(pCount,[bP,bCnt,bCell]),gScan=BG(pScan,[bCnt,bOff]),gScat=BG(pScat,[bP,bT,bCell,bOff,bCur,bP2,bT2]),gForce=BG(pForce,[bP2,bT2,bOff,bM,bP,bT]);
+const WG=n=>Math.ceil(n/256);
+function encStep(enc){enc.clearBuffer(bCur);const c=enc.beginComputePass();
+ c.setPipeline(pCount);c.setBindGroup(0,gCount);c.dispatchWorkgroups(WG(N));
+ c.setPipeline(pScan);c.setBindGroup(0,gScan);c.dispatchWorkgroups(1);
+ c.setPipeline(pScat);c.setBindGroup(0,gScat);c.dispatchWorkgroups(WG(N));
+ c.setPipeline(pForce);c.setBindGroup(0,gForce);c.dispatchWorkgroups(Math.ceil(N/128));c.end()}
+// ---- render ----
+const cv=document.getElementById('cv'),ctx=cv.getContext('webgpu'),fmt=navigator.gpu.getPreferredCanvasFormat();ctx.configure({device:dev,format:fmt,alphaMode:'opaque'});
+let view={cx:L/2,cy:L/2,zoom:q('z',1)};
+const PAL=[[.35,1,.8],[1,.35,.6],[1,.7,.25],[.35,.6,1],[.9,.9,1],[.7,.45,1],[.6,1,.35],[1,.45,.3]];
+const bPal=mk(8*16);dev.queue.writeBuffer(bPal,0,new Float32Array(PAL.flatMap(c=>[...c,1])));
+const drawM=mod(`@group(0)@binding(1)var<storage,read>P:array<vec4f>;@group(0)@binding(2)var<storage,read>T:array<u32>;@group(0)@binding(3)var<storage,read>pal:array<vec4f>;
+struct VO{@builtin(position)p:vec4f,@location(0)q:vec2f,@location(1)c:vec3f};
+@vertex fn vs(@builtin(vertex_index)vi:u32,@builtin(instance_index)ii:u32)->VO{var o:VO;let Q=array(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(-1,1),vec2f(1,-1),vec2f(1,1));let q=Q[vi];
+ var d=P[ii].xy-vec2f(u.cx,u.cy);d-=u.L*round(d/u.L);let s=u.zoom/u.L;let px=u.psz*s*2.;
+ let sc=vec2f(d.x*s*2.*u.asp,-d.y*s*2.);o.p=vec4f(sc+q*vec2f(px*u.asp,px),0,1);o.q=q;let sp=length(P[ii].zw);o.c=pal[T[ii]%8u].rgb*(.55+sp*1.5)*.35;return o;}
+@fragment fn fs(i:VO)->@location(0)vec4f{let g=exp(-dot(i.q,i.q)*3.);return vec4f(i.c*g,1.);}`);
+const tex=()=>dev.createTexture({size:[cv.width,cv.height],format:'rgba16float',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING});
+const pDraw=dev.createRenderPipeline({layout:'auto',vertex:{module:drawM,entryPoint:'vs'},fragment:{module:drawM,entryPoint:'fs',targets:[{format:'rgba16float',blend:{color:{srcFactor:'one',dstFactor:'one'},alpha:{srcFactor:'one',dstFactor:'one'}}}]},primitive:{topology:'triangle-list'}});
+const postM=mod(`@group(0)@binding(1)var H:texture_2d<f32>;
+@vertex fn vs(@builtin(vertex_index)i:u32)->@builtin(position)vec4f{let p=array(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));return vec4f(p[i],0,1);}
+@fragment fn fs(@builtin(position)fc:vec4f)->@location(0)vec4f{var c=textureLoad(H,vec2i(fc.xy),0).rgb;c=1.-exp(-c*u.expo);let l=dot(c,vec3f(.3,.5,.2));c=mix(vec3f(l),c,1.15);return vec4f(pow(max(c,vec3f(0)),vec3f(.9)),1);}`);
+const pPost=dev.createRenderPipeline({layout:'auto',vertex:{module:postM,entryPoint:'vs'},fragment:{module:postM,entryPoint:'fs',targets:[{format:fmt}]},primitive:{topology:'triangle-list'}});
+const pPost8=dev.createRenderPipeline({layout:'auto',vertex:{module:postM,entryPoint:'vs'},fragment:{module:postM,entryPoint:'fs',targets:[{format:'rgba8unorm'}]},primitive:{topology:'triangle-list'}});
+let H,gDraw,gPost;
+function resize(){const r=q('res',Math.min(2,devicePixelRatio||1));cv.width=Math.round(innerWidth*r);cv.height=Math.round(innerHeight*r);H=tex();
+ gDraw=dev.createBindGroup({layout:pDraw.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:bU}},{binding:1,resource:{buffer:bP}},{binding:2,resource:{buffer:bT}},{binding:3,resource:{buffer:bPal}}]});
+ gPost=dev.createBindGroup({layout:pPost.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:bU}},{binding:1,resource:H.createView()}]})}
+resize();addEventListener('resize',resize);
+async function snap(){const W=cv.width,Hh=cv.height,bpr=Math.ceil(W*4/256)*256;const t8=dev.createTexture({size:[W,Hh],format:'rgba8unorm',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+ const rb=dev.createBuffer({size:bpr*Hh,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});upU();const enc=dev.createCommandEncoder();
+ const r=enc.beginRenderPass({colorAttachments:[{view:H.createView(),loadOp:'clear',clearValue:{r:0,g:0,b:0,a:1},storeOp:'store'}]});r.setPipeline(pDraw);r.setBindGroup(0,gDraw);r.draw(6,N);r.end();
+ const g8=dev.createBindGroup({layout:pPost8.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:bU}},{binding:1,resource:H.createView()}]});
+ const o=enc.beginRenderPass({colorAttachments:[{view:t8.createView(),loadOp:'clear',clearValue:{r:0,g:0,b:0,a:1},storeOp:'store'}]});o.setPipeline(pPost8);o.setBindGroup(0,g8);o.draw(3);o.end();
+ enc.copyTextureToBuffer({texture:t8},{buffer:rb,bytesPerRow:bpr},[W,Hh]);dev.queue.submit([enc.finish()]);await rb.mapAsync(GPUMapMode.READ);const src=new Uint8Array(rb.getMappedRange());
+ const c2=document.createElement('canvas');c2.width=W;c2.height=Hh;const x=c2.getContext('2d');const im=x.createImageData(W,Hh);for(let y=0;y<Hh;y++)im.data.set(src.subarray(y*bpr,y*bpr+W*4),y*W*4);x.putImageData(im,0,0);
+ rb.unmap();rb.destroy();t8.destroy();return c2.toDataURL('image/jpeg',.9)}
+function encDraw(enc){const r=enc.beginRenderPass({colorAttachments:[{view:H.createView(),loadOp:'clear',clearValue:{r:0,g:0,b:0,a:1},storeOp:'store'}]});r.setPipeline(pDraw);r.setBindGroup(0,gDraw);r.draw(6,N);r.end();
+ const o=enc.beginRenderPass({colorAttachments:[{view:ctx.getCurrentTexture().createView(),loadOp:'clear',clearValue:{r:0,g:0,b:0,a:1},storeOp:'store'}]});o.setPipeline(pPost);o.setBindGroup(0,gPost);o.draw(3);o.end()}
+// ---- loop / bench ----
+let step=0,SPF=q('spf',2),nodraw=q('nodraw',0),fpsT=performance.now(),fpsN=0,sps=0;const hud=document.getElementById('hud');
+function run(k,draw){upU();const enc=dev.createCommandEncoder();for(let i=0;i<k;i++)encStep(enc);if(draw)encDraw(enc);dev.queue.submit([enc.finish()]);step+=k}
+async function bench(k){await dev.queue.onSubmittedWorkDone();const t=performance.now();for(let i=0;i<k;i+=10)run(Math.min(10,k-i),false);await dev.queue.onSubmittedWorkDone();return k/((performance.now()-t)/1000)}
+window.__dbg={snap,run:async k=>{for(let i=0;i<k;i+=20)run(Math.min(20,k-i),false);await dev.queue.onSubmittedWorkDone()},draw:async()=>{run(0,true);await dev.queue.onSubmittedWorkDone()},bench,view,P,L,N,newM,get step(){return step}};
+// pan/zoom
+const ptr=new Map();let pinch=0;
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);ptr.set(e.pointerId,[e.clientX,e.clientY])};cv.onpointerup=cv.onpointercancel=e=>{ptr.delete(e.pointerId);pinch=0};
+cv.onpointermove=e=>{if(!ptr.has(e.pointerId))return;const o=ptr.get(e.pointerId);if(ptr.size===1){const s=L/view.zoom/innerHeight;view.cx-=(e.clientX-o[0])*s;view.cy-=(e.clientY-o[1])*s}
+ ptr.set(e.pointerId,[e.clientX,e.clientY]);if(ptr.size===2){const [a,b]=[...ptr.values()];const d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(pinch)view.zoom=Math.max(1,Math.min(60,view.zoom*d/pinch));pinch=d}};
+cv.onwheel=e=>{e.preventDefault();view.zoom=Math.max(1,Math.min(60,view.zoom*Math.exp(-e.deltaY*.001)))};
+addEventListener('keydown',e=>{if(e.key==='r')newM();if(e.key==='h')document.body.classList.toggle('hide')});
+function frame(){if(!nodraw){run(SPF,true);fpsN++;const t=performance.now();if(t-fpsT>1000){sps=fpsN*SPF*1000/(t-fpsT);fpsN=0;fpsT=t;
+ hud.textContent=`${(N/1000).toFixed(0)} mil partículas · ${sps.toFixed(0)} passos/s\ngrade ${GD}×${GD} · arraste/pinça · r = novas regras · h = esconder`}}requestAnimationFrame(frame)}
+requestAnimationFrame(frame);
+})().catch(e=>err(String(e&&e.stack||e)));
+</script>
+
+</body></html>

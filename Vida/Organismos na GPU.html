@@ -1,0 +1,566 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1"><style>:root{color-scheme:light}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Organismos na GPU</title>
+<style>
+:root{--bg:#03050a;--panel:rgba(14,18,24,.88);--fg:#dfe6ee;--mut:#8b97a6;--acc:#7fe0c4;--line:rgba(255,255,255,.09)}
+@media (prefers-color-scheme: light){:root:not([data-theme="dark"]){--bg:#03050a}}
+:root[data-theme="light"]{--bg:#03050a}
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:13px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100vw;height:100vh;display:block;cursor:crosshair}
+.panel{position:fixed;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;backdrop-filter:blur(6px)}
+#hud{top:12px;left:12px;width:260px}#info{top:12px;right:12px;width:290px;display:none}
+h1{font-size:14px;margin:0 0 6px;font-weight:600;cursor:pointer}h2{font-size:12px;margin:10px 0 4px;color:var(--mut);font-weight:600;text-transform:uppercase;letter-spacing:.6px}
+#hud h1::after{content:' ▾';color:var(--mut)}#hud.min>*:not(h1){display:none}#hud.min h1{margin:0}#hud.min h1::after{content:' ▸'}
+.row{display:flex;gap:5px;flex-wrap:wrap;margin:6px 0}
+button{background:rgba(255,255,255,.06);color:var(--fg);border:1px solid var(--line);border-radius:7px;padding:4px 8px;font:inherit;cursor:pointer}
+button.on{background:var(--acc);color:#04120d;border-color:var(--acc)}
+.k{display:grid;grid-template-columns:1fr auto;gap:2px 10px;font-variant-numeric:tabular-nums}.k span:nth-child(odd){color:var(--mut)}
+.small{color:var(--mut);font-size:11.5px}
+.neur{display:flex;gap:2px;align-items:flex-end;height:46px;margin-top:4px}.neur div{flex:1;background:var(--acc);border-radius:2px 2px 0 0;min-height:2px}
+#err{position:fixed;inset:0;display:none;align-items:center;justify-content:center;padding:24px;text-align:center}
+#chart{width:100%;height:70px;display:block;margin-top:4px}
+@media (max-width:700px){#hud{right:12px;width:auto}#info{top:auto;bottom:12px;left:12px;width:auto}}
+</style></head><body>
+<canvas id="cv"></canvas>
+<div id="hud" class="panel">
+  <h1 onclick="hud.classList.toggle('min')">Organismos na GPU</h1>
+  <div class="small">Física, comida e cérebros rodam na placa de vídeo. Cada bicho tem plano de corpo e um cérebro recorrente que pode crescer até 32 neurônios. A partir do 6º neurônio, cada um pode comandar um membro separado.</div>
+  <h2>Velocidade (passos por quadro)</h2>
+  <div class="row" id="spd"></div>
+  <div class="row"><button id="reset">Nova semente</button><button id="mus" class="on">Músculos</button><button id="seeEvo" class="on">Evoluídos</button></div>
+  <h2>Agora</h2>
+  <div class="k" id="live"></div>
+  <h2>Neurônios ao longo do tempo</h2>
+  <canvas id="chart" width="480" height="140"></canvas>
+  <div class="small">Linha clara: média. Linha verde: maior cérebro vivo.</div>
+  <div class="small" style="margin-top:6px">Clique num bicho para seguir. Clique fora para voltar. Roda do mouse: zoom.</div>
+</div>
+<div id="info" class="panel"></div>
+<div id="err" class="panel"></div>
+<script>
+'use strict';
+// ====================== parâmetros ======================
+const QS = new URLSearchParams(location.search);
+const NP = +(QS.get('n') || 65536), NO = 4096, W = +(QS.get('w') || 1600), DISH = W * 0.47, CX = W / 2, CY = W / 2;
+const RI = 9, HG = Math.ceil(W / RI), NC = HG * HG, CAP = 8, G = Math.ceil(W / 10), GC = W / G;
+const MAXN = 32, NIN = 16, MAXL = 6, MAXSEG = 14, GS = 1632, OS = 64, OA = 12, MAXEV = 4096;
+const M_GLOB = 0, M_EV = 16, M_SUM = M_EV + 1 + 2 * MAXEV, M_FA = M_SUM + 8 * NO, M_FB = M_FA + G * G, M_END = M_FB + G * G;
+const LIFE = 6000, NONE = 0xFFFFFFFF;
+// ====================== WGSL ======================
+const WG = /* wgsl */`
+struct U { W:f32, dish:f32, t:f32, muscles:f32, np:u32, no:u32, hg:u32, g:u32, nPatch:u32, life:f32, pad0:f32, pad1:f32, spots: array<vec4f, 6> };
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read_write> pp: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> pinfo: array<vec4u>;
+@group(0) @binding(3) var<storage, read_write> force: array<atomic<i32>>;
+@group(0) @binding(4) var<storage, read_write> cells: array<atomic<u32>>;
+@group(0) @binding(5) var<storage, read_write> os: array<f32>;
+@group(0) @binding(6) var<storage, read_write> oacc: array<atomic<i32>>;
+@group(0) @binding(7) var<storage, read> gen: array<f32>;
+@group(0) @binding(8) var<storage, read_write> misc: array<atomic<i32>>;
+const RI = ${RI}.0; const CAP = ${CAP}u; const NC = ${NC}u; const GS = ${GS}u; const OS = ${OS}u; const OA = ${OA}u;
+const M_EV = ${M_EV}u; const M_SUM = ${M_SUM}u; const M_FA = ${M_FA}u; const M_FB = ${M_FB}u; const MAXEV = ${MAXEV}u; const MAXN = ${MAXN}u; const NIN = ${NIN}u;
+const NONE = 0xFFFFFFFFu; const FS = 65536.0; const GSC = 1000000.0;
+fn cellOf(p: vec2f) -> u32 { let c = clamp(vec2i(p / RI), vec2i(0), vec2i(i32(u.hg) - 1)); return u32(c.y) * u.hg + u32(c.x); }
+fn gidx(p: vec2f) -> u32 { let c = clamp(vec2i(p / ${GC.toFixed(4)}), vec2i(0), vec2i(i32(u.g) - 1)); return u32(c.y) * u.g + u32(c.x); }
+fn hash(a: u32) -> f32 { var x = a; x ^= x >> 16u; x *= 0x7feb352du; x ^= x >> 15u; x *= 0x846ca68bu; x ^= x >> 16u; return f32(x) / 4294967296.0; }
+fn stepNo() -> u32 { return u32(atomicLoad(&misc[0])); }
+fn isCore(m: u32) -> bool { return (m & 1u) == 0u; }
+fn limbOf(m: u32) -> u32 { return (m >> 2u) & 7u; }
+fn segOf(m: u32) -> u32 { return (m >> 5u) & 31u; }
+fn capA(p: vec2f) -> f32 { var s = 0.0; for (var k = 0u; k < u.nPatch; k++) { let q = u.spots[k]; let d = p - q.xy; s += q.w * exp(-dot(d, d) / (2.0 * q.z * q.z)); } return min(s, 1.0); }
+fn capB(p: vec2f) -> f32 { let d = length(p - vec2f(u.W * 0.5)); let x = (u.dish - 30.0 - d) / 30.0; return exp(-0.5 * x * x); }
+fn fA(i: u32) -> f32 { return f32(atomicLoad(&misc[M_FA + i])) / GSC; }
+fn fB(i: u32) -> f32 { return f32(atomicLoad(&misc[M_FB + i])) / GSC; }
+fn sig(v: f32) -> f32 { return 1.0 / (1.0 + exp(-v)); }
+fn addF(i: u32, f: vec2f) { atomicAdd(&force[2u * i], i32(f.x * FS)); atomicAdd(&force[2u * i + 1u], i32(f.y * FS)); }
+
+@compute @workgroup_size(256) fn clearCells(@builtin(global_invocation_id) id: vec3u) { if (id.x < NC) { atomicStore(&cells[id.x], 0u); } }
+
+// 1) grade + somas por organismo (centro, velocidade, giro)
+@compute @workgroup_size(256) fn bin(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x; if (i >= u.np) { return; } let inf = pinfo[i]; if (inf.x == NONE || (inf.y & 2u) != 0u) { return; }
+  let p = pp[i]; let c = cellOf(p.xy); let k = atomicAdd(&cells[c], 1u); if (k < CAP) { atomicStore(&cells[NC + c * CAP + k], i); }
+  let o = inf.x; let b = o * OA;
+  if (isCore(inf.y)) {
+    let r = p.xy - vec2f(os[o * OS], os[o * OS + 1u]);
+    atomicAdd(&oacc[b], 1); atomicAdd(&oacc[b + 1u], i32(r.x * 256.0)); atomicAdd(&oacc[b + 2u], i32(r.y * 256.0));
+    atomicAdd(&oacc[b + 3u], i32(p.z * 4096.0)); atomicAdd(&oacc[b + 4u], i32(p.w * 4096.0));
+    atomicAdd(&oacc[b + 5u], i32((r.x * p.w - r.y * p.z) * 64.0)); atomicAdd(&oacc[b + 6u], i32(dot(r, r) * 4.0));
+  } else { atomicAdd(&oacc[b + 9u], 1); }
+}
+// 2) contato, coesão do miolo, predação
+@compute @workgroup_size(256) fn contact(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x; if (i >= u.np) { return; } let inf = pinfo[i]; if (inf.x == NONE || (inf.y & 2u) != 0u) { return; }
+  let o = inf.x; let pi = pp[i].xy; let core = isCore(inf.y); let aggr = os[o * OS + 11u];
+  var f = vec2f(0.0); var nc = 0;
+  let c0 = vec2i(pi / RI);
+  for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
+    let cc = c0 + vec2i(dx, dy); if (cc.x < 0 || cc.y < 0 || cc.x >= i32(u.hg) || cc.y >= i32(u.hg)) { continue; }
+    let c = u32(cc.y) * u.hg + u32(cc.x); let n = min(atomicLoad(&cells[c]), CAP);
+    for (var k = 0u; k < n; k++) {
+      let j = atomicLoad(&cells[NC + c * CAP + k]); if (j == i) { continue; }
+      let d2v = pp[j].xy - pi; let d2 = dot(d2v, d2v); if (d2 > RI * RI || d2 < 1e-6) { continue; }
+      let d = sqrt(d2); let uv = d2v / d; var kk = 0.0;
+      if (d < 3.4) { kk -= (3.4 - d) * 0.35; }
+      let jf = pinfo[j];
+      if (jf.x == o) { if (core && isCore(jf.y)) { kk += 0.08 * (d - 4.0) * (1.0 - d / RI); } }
+      else {
+        nc++;
+        if (core && d < 4.5 && aggr > 0.5) {
+          let aj = os[jf.x * OS + 11u];
+          if (aggr > aj && hash(i * 7919u + j * 104729u + stepNo() * 31u) < 0.03 * aggr) {
+            let e = u32(atomicAdd(&misc[M_EV], 1)); if (e < MAXEV) { atomicStore(&misc[M_EV + 1u + 2u * e], i32(o)); atomicStore(&misc[M_EV + 2u + 2u * e], i32(j)); }
+          }
+        }
+      }
+      f += uv * kk;
+    }
+  } }
+  if (core) { f += (vec2f(os[o * OS], os[o * OS + 1u]) - pi) * 0.004; }
+  addF(i, f); if (nc > 0) { atomicAdd(&oacc[o * OA + 8u], nc); }
+  if (!core) { limbForce(i, inf); }
+}
+// 3) membros: mola + curvatura muscular (onda) com reação igual e oposta
+fn limbForce(i: u32, inf: vec4u) {
+  let o = inf.x; let g = o * GS; let s = o * OS; let p = inf.z; if (p == NONE || pinfo[p].x != o) { return; }
+  let l = limbOf(inf.y); let sg = segOf(inf.y); let segLen = gen[g];
+  let xi = pp[i].xy; let xp = pp[p].xy; let dv = xi - xp; let d = max(length(dv), 1e-4);
+  let ks = 0.35 * (d - segLen) / d; addF(i, -dv * ks); addF(p, dv * ks);
+  let nL = max(1.0, gen[g + 5u]); let ang = gen[g + 4u] + 6.2831853 * f32(l) / nL;
+  var q: vec2f;
+  if (sg == 0u) { let a = os[s + 2u] + ang; q = vec2f(cos(a), sin(a)); }
+  else { let pp2 = inf.w; if (pp2 == NONE) { q = normalize(xp - vec2f(os[s], os[s + 1u]) + vec2f(1e-4)); } else { q = normalize(xp - pp[pp2].xy + vec2f(1e-5)); } }
+  let side = sign(sin(ang)); let turn = os[s + 10u];
+  let lg = os[s + 20u + l];
+  let amp = u.muscles * gen[g + 2u] * os[s + 8u] * (1.0 + 0.8 * turn * side) * lg;
+  let bend = amp * sin(os[s + 3u] - f32(sg) * gen[g + 1u] + f32(l) * gen[g + 3u]) + 0.25 * turn * side * u.muscles;
+  let cb = cos(bend); let sb = sin(bend); let r = vec2f(q.x * cb - q.y * sb, q.x * sb + q.y * cb);
+  let e = (xp + r * segLen - xi) * 0.12 * os[s + 12u];
+  addF(i, e); addF(p, -e);
+}
+// 4) integração, arrasto anisotrópico, parede, comer
+@compute @workgroup_size(256) fn integrate(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x; if (i >= u.np) { return; } var inf = pinfo[i]; if (inf.x == NONE) { atomicStore(&force[2u * i], 0); atomicStore(&force[2u * i + 1u], 0); return; }
+  let o = inf.x; let g = o * GS; let s = o * OS;
+  if ((inf.y & 2u) != 0u) { // nasce na ponta do membro
+    var pos = vec2f(os[s], os[s + 1u]);
+    if (inf.z != NONE) { let xp = pp[inf.z].xy; var q: vec2f;
+      if (segOf(inf.y) == 0u) { let a = os[s + 2u] + gen[g + 4u] + 6.2831853 * f32(limbOf(inf.y)) / max(1.0, gen[g + 5u]); q = vec2f(cos(a), sin(a)); }
+      else if (inf.w != NONE) { q = normalize(xp - pp[inf.w].xy + vec2f(1e-5)); } else { q = normalize(xp - pos + vec2f(1e-4)); }
+      pos = xp + q * gen[g]; }
+    pp[i] = vec4f(pos, 0.0, 0.0); inf.y = inf.y & ~2u; pinfo[i] = inf;
+    atomicStore(&force[2u * i], 0); atomicStore(&force[2u * i + 1u], 0); return;
+  }
+  let F = vec2f(f32(atomicExchange(&force[2u * i], 0)), f32(atomicExchange(&force[2u * i + 1u], 0))) / FS;
+  var p = pp[i]; var v = p.zw + F;
+  if (!isCore(inf.y) && inf.z != NONE) { let t = normalize(p.xy - pp[inf.z].xy + vec2f(1e-5)); let tv = dot(v, t); let nv = v - t * tv; v = t * tv * 0.96 + nv * 0.55; }
+  else { v *= 0.9; }
+  let sp = length(v); if (sp > 2.0) { v *= 2.0 / sp; }
+  var x = p.xy + v; let r = x - vec2f(u.W * 0.5); let dd = length(r); if (dd > u.dish) { x = vec2f(u.W * 0.5) + r / dd * u.dish; v *= -0.2; }
+  pp[i] = vec4f(x, v);
+  // comer: duas comidas, cada linhagem digere uma mais que a outra
+  let gi = gidx(x); let al = gen[g + 7u];
+  let ta = min(atomicLoad(&misc[M_FA + gi]), 6000); let tb = min(atomicLoad(&misc[M_FB + gi]), 6000);
+  if (ta > 0) { atomicSub(&misc[M_FA + gi], i32(f32(ta) * al)); } if (tb > 0) { atomicSub(&misc[M_FB + gi], i32(f32(tb) * (1.0 - al))); }
+  let gain = f32(max(ta, 0)) * pow(al, 1.3) + f32(max(tb, 0)) * pow(1.0 - al, 1.3);
+  atomicAdd(&oacc[o * OA + 7u], i32(gain));
+}
+// 5) organismo: estado, energia, cérebro recorrente (até 32 neurônios), ritmo
+fn organismOne(o: u32) { let s = o * OS; let b = o * OA; let g = o * GS;
+  if (os[s + 15u] < 0.5) { for (var k = 0u; k < OA; k++) { atomicStore(&oacc[b + k], 0); } return; }
+  let n = f32(atomicExchange(&oacc[b], 0));
+  let sx = f32(atomicExchange(&oacc[b + 1u], 0)) / 256.0; let sy = f32(atomicExchange(&oacc[b + 2u], 0)) / 256.0;
+  let vx = f32(atomicExchange(&oacc[b + 3u], 0)) / 4096.0; let vy = f32(atomicExchange(&oacc[b + 4u], 0)) / 4096.0;
+  let am = f32(atomicExchange(&oacc[b + 5u], 0)) / 64.0; let ii = f32(atomicExchange(&oacc[b + 6u], 0)) / 4.0;
+  let gain = f32(atomicExchange(&oacc[b + 7u], 0)) / GSC; let cont = f32(atomicExchange(&oacc[b + 8u], 0)); let nl = f32(atomicExchange(&oacc[b + 9u], 0));
+  atomicStore(&oacc[b + 10u], 0); atomicStore(&oacc[b + 11u], 0);
+  var cx = os[s]; var cy = os[s + 1u]; var svx = 0.0; var svy = 0.0;
+  if (n > 0.0) { cx += sx / n; cy += sy / n; svx = vx / n; svy = vy / n; os[s + 2u] += am / (ii + 1e-3); }
+  os[s] = cx; os[s + 1u] = cy; os[s + 4u] = svx; os[s + 5u] = svy; os[s + 16u] = n; os[s + 17u] = nl;
+  os[s + 6u] = os[s + 6u] * 0.98 + 0.02 * length(vec2f(svx, svy));
+  os[s + 13u] = os[s + 13u] * 0.9 + cont; os[s + 18u] = os[s + 18u] * 0.95 + gain * 0.05;
+  let m = u32(gen[g + 8u]); let amp = os[s + 8u]; let freq = os[s + 9u]; let aggr = os[s + 11u];
+  let cost = 0.0007 * n + 0.0005 * nl + u.muscles * 0.0006 * nl * amp * gen[g + 2u] * (0.5 + freq * 5.0) + 0.00012 * f32(m) + 0.006 * aggr;
+  os[s + 7u] += gain - cost + os[s + 19u]; os[s + 19u] = 0.0;
+  os[s + 14u] += 1.0;
+  let st = stepNo();
+  if (((st + o) & 1u) == 0u) {
+    let hd = os[s + 2u]; let c = cos(hd); let sn = sin(hd); let pc = vec2f(cx, cy);
+    let smA = vec2f(capA(pc + vec2f(40.0, 0.0)) + 0.5 * fA(gidx(pc + vec2f(40.0, 0.0))) - capA(pc - vec2f(40.0, 0.0)) - 0.5 * fA(gidx(pc - vec2f(40.0, 0.0))),
+                    capA(pc + vec2f(0.0, 40.0)) + 0.5 * fA(gidx(pc + vec2f(0.0, 40.0))) - capA(pc - vec2f(0.0, 40.0)) - 0.5 * fA(gidx(pc - vec2f(0.0, 40.0))));
+    let smB = vec2f(fB(gidx(pc + vec2f(40.0, 0.0))) - fB(gidx(pc - vec2f(40.0, 0.0))), fB(gidx(pc + vec2f(0.0, 40.0))) - fB(gidx(pc - vec2f(0.0, 40.0))));
+    let rr = pc - vec2f(u.W * 0.5); let dd = length(rr) + 1e-4; let wp = clamp(1.0 - (u.dish - dd) / 80.0, 0.0, 1.0);
+    var inp: array<f32, 16>;
+    inp[0] = clamp((smA.x * c + smA.y * sn) * 1.5, -1.0, 1.0); inp[1] = clamp((-smA.x * sn + smA.y * c) * 1.5, -1.0, 1.0);
+    inp[2] = clamp((smB.x * c + smB.y * sn) * 1.5, -1.0, 1.0); inp[3] = clamp((-smB.x * sn + smB.y * c) * 1.5, -1.0, 1.0);
+    inp[4] = wp * (rr.x / dd * c + rr.y / dd * sn); inp[5] = wp * (-rr.x / dd * sn + rr.y / dd * c);
+    inp[6] = clamp(os[s + 7u] / gen[g + 12u], 0.0, 1.5); inp[7] = clamp((svx * c + svy * sn) * 4.0, -1.0, 1.0);
+    inp[8] = clamp(os[s + 13u] / 4.0, 0.0, 1.0); inp[9] = sin(os[s + 3u]); inp[10] = cos(os[s + 3u]);
+    inp[11] = os[s + 14u] / u.life; inp[12] = clamp(os[s + 18u] * 200.0, 0.0, 1.0); inp[13] = clamp((n + nl) / 60.0, 0.0, 1.0); inp[14] = 0.0; inp[15] = 1.0;
+    var out: array<f32, 32>;
+    for (var j = 0u; j < m; j++) { out[j] = sig(os[s + 32u + j] + gen[g + 1568u + j]); }
+    for (var j = 0u; j < m; j++) {
+      var a = 0.0; let wr = g + 32u + j * MAXN; for (var k = 0u; k < m; k++) { a += gen[wr + k] * out[k]; }
+      let ir = g + 1056u + j * NIN; for (var k = 0u; k < NIN; k++) { a += gen[ir + k] * inp[k]; }
+      let y = os[s + 32u + j]; os[s + 32u + j] = y + (-y + a) / gen[g + 1600u + j] * 0.5;
+    }
+    let Y = s + 32u; let T = g + 1568u;
+    os[s + 8u] = sig(os[Y] + gen[T]); os[s + 9u] = 0.03 + 0.16 * sig(os[Y + 1u] + gen[T + 1u]); os[s + 10u] = tanh(os[Y + 2u] + gen[T + 2u]);
+    os[s + 11u] = sig(os[Y + 3u] + gen[T + 3u] - 1.0); os[s + 12u] = 0.2 + 0.6 * sig(os[Y + 4u] + gen[T + 4u]);
+    for (var l = 0u; l < 6u; l++) { if (m > 5u + l) { os[s + 20u + l] = 2.0 * sig(os[Y + 5u + l] + gen[T + 5u + l]); } else { os[s + 20u + l] = 1.0; } }
+  }
+  os[s + 3u] += os[s + 9u];
+  let q = M_SUM + o * 8u;
+  atomicStore(&misc[q], bitcast<i32>(cx)); atomicStore(&misc[q + 1u], bitcast<i32>(cy)); atomicStore(&misc[q + 2u], bitcast<i32>(os[s + 7u])); atomicStore(&misc[q + 3u], bitcast<i32>(os[s + 2u]));
+  atomicStore(&misc[q + 4u], bitcast<i32>(os[s + 6u])); atomicStore(&misc[q + 5u], bitcast<i32>(os[s + 11u])); atomicStore(&misc[q + 6u], bitcast<i32>(os[s + 8u])); atomicStore(&misc[q + 7u], bitcast<i32>(os[s + 9u]));
+}
+// 6) comida volta a crescer
+@compute @workgroup_size(64) fn organism(@builtin(global_invocation_id) id: vec3u) { if (id.x < u.no) { organismOne(id.x); } }
+@compute @workgroup_size(256) fn post(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i < u.g * u.g) { foodOne(i); return; }
+  let c = i - u.g * u.g; if (c < NC) { atomicStore(&cells[c], 0u); }
+}
+fn foodOne(i: u32) {
+  if (i == 0u) { atomicAdd(&misc[0], 1); }
+  let p = (vec2f(f32(i % u.g), f32(i / u.g)) + 0.5) * ${GC.toFixed(4)};
+  let a = capA(p); var fa = fA(i); if (fa < a) { fa += 0.009 * (a - fa) + 0.0002; } else { fa -= 0.003 * (fa - a); }
+  let bb = capB(p); var fb = fB(i); if (fb < bb) { fb += 0.004 * (bb - fb); } else { fb -= 0.003 * (fb - bb); }
+  atomicStore(&misc[M_FA + i], i32(clamp(fa, 0.0, 2.0) * GSC)); atomicStore(&misc[M_FB + i], i32(clamp(fb, 0.0, 2.0) * GSC));
+}
+`;
+const RWG = /* wgsl */`
+struct R { cam: vec4f, view: vec4f };
+@group(0) @binding(0) var<uniform> r: R;
+@group(0) @binding(1) var<storage, read> pp: array<vec4f>;
+@group(0) @binding(2) var<storage, read> pinfo: array<vec4u>;
+@group(0) @binding(3) var<storage, read> os: array<f32>;
+@group(0) @binding(4) var<storage, read> gen: array<f32>;
+@group(0) @binding(5) var<storage, read> misc: array<i32>;
+const GS = ${GS}u; const OS = ${OS}u; const NONE = 0xFFFFFFFFu;
+fn w2c(p: vec2f) -> vec4f { let q = (p - r.cam.xy) * r.cam.z; return vec4f(q.x / r.view.x, -q.y / r.view.y, 0.0, 1.0); }
+fn hsv(h: f32, s: f32, v: f32) -> vec3f { let k = vec3f(1.0, 2.0 / 3.0, 1.0 / 3.0); let p = abs(fract(vec3f(h) + k) * 6.0 - 3.0); return v * mix(vec3f(1.0), clamp(p - 1.0, vec3f(0.0), vec3f(1.0)), s); }
+struct VO { @builtin(position) pos: vec4f, @location(0) c: vec3f, @location(1) q: vec2f };
+@vertex fn vbg(@builtin(vertex_index) vi: u32) -> VO { var o: VO; let c = vec2f(f32((vi << 1u) & 2u), f32(vi & 2u)) * 2.0 - 1.0; o.pos = vec4f(c, 0.0, 1.0);
+  o.q = r.cam.xy + vec2f(c.x * r.view.x, -c.y * r.view.y) / r.cam.z; o.c = vec3f(0.0); return o; }
+@fragment fn fbg(v: VO) -> @location(0) vec4f {
+  let g = ${G}; let p = v.q; let d = length(p - vec2f(${W / 2})); let gc = clamp(vec2i(p / ${GC.toFixed(4)}), vec2i(0), vec2i(g - 1)); let i = gc.y * g + gc.x;
+  let fa = f32(misc[${M_FA} + i]) / 1e6; let fb = f32(misc[${M_FB} + i]) / 1e6;
+  var c = vec3f(0.008, 0.012, 0.02) + vec3f(0.03, 0.12, 0.06) * fa + vec3f(0.03, 0.06, 0.15) * fb;
+  let rx = (${DISH.toFixed(1)} - d) * r.cam.z / 2.0; let rim = exp(-rx * rx); c += vec3f(0.15, 0.2, 0.25) * rim; if (d > ${DISH.toFixed(1)}) { c *= 0.25; }
+  return vec4f(c, 1.0); }
+@vertex fn vpt(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
+  var o: VO; let inf = pinfo[ii]; if (inf.x == NONE) { o.pos = vec4f(2.0, 2.0, 0.0, 1.0); return o; }
+  let corner = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(-1, 1), vec2f(-1, 1), vec2f(1, -1), vec2f(1, 1))[vi];
+  let core = (inf.y & 1u) == 0u; let rad = select(1.9, 2.6, core);
+  let px = max(rad * r.cam.z, 1.3); let c = w2c(pp[ii].xy); o.pos = c + vec4f(corner * px / r.view.xy, 0.0, 0.0); o.q = corner;
+  let g = inf.x * GS; let s = inf.x * OS; let ee = clamp(0.45 + os[s + 7u] / gen[g + 12u] * 0.6, 0.3, 1.0);
+  let sel = select(1.0, 1.6, f32(inf.x) == r.view.z);
+  if (core) { o.c = hsv(gen[g + 10u], 0.55 + 0.4 * os[s + 11u], 0.85 * ee * sel); } else { let sg = f32((inf.y >> 5u) & 31u); o.c = hsv(gen[g + 11u], 0.65, 0.8 * sel * (1.0 - 0.035 * sg)); }
+  return o; }
+@fragment fn fpt(v: VO) -> @location(0) vec4f { let r2 = dot(v.q, v.q); if (r2 > 1.0) { discard; } return vec4f(v.c * exp(-r2 * 2.2), 1.0); }
+@vertex fn vln(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
+  var o: VO; let inf = pinfo[ii]; if (inf.x == NONE || (inf.y & 1u) == 0u || inf.z == NONE || (inf.y & 2u) != 0u) { o.pos = vec4f(2.0, 2.0, 0.0, 1.0); return o; }
+  let p = select(pp[ii].xy, pp[inf.z].xy, vi == 1u); o.pos = w2c(p); o.c = hsv(gen[inf.x * GS + 11u], 0.65, 0.35); return o; }
+@fragment fn fln(v: VO) -> @location(0) vec4f { return vec4f(v.c, 1.0); }
+`;
+// ====================== genoma (CPU) ======================
+let seed = +(QS.get('seed') || (Math.random() * 1e6 | 0));
+function mkRng(s) { s = s >>> 0 || 1; return () => { s ^= s << 13; s >>>= 0; s ^= s >> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }; }
+let R = mkRng(seed);
+const gauss = () => { let a = R() || 1e-9, b = R(); return Math.sqrt(-2 * Math.log(a)) * Math.cos(6.2831853 * b); };
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+function randomGenome() {
+  const g = { coreN: 6 + (R() * 14 | 0), nL: R() * 5 | 0, sym: R() < 0.6, len: [], ang0: R() * 6.28, segLen: 3.6 + R(), dphi: R() * 6.28, waveK: R() * 1.2, bendGain: 0.2 + R() * 0.5,
+    hueC: R(), hueL: R(), alpha: R(), repro: 5 + R() * 6, m: 6, W: new Float32Array(MAXN * MAXN), I: new Float32Array(MAXN * NIN), th: new Float32Array(MAXN), tau: new Float32Array(MAXN) };
+  for (let k = 0; k < MAXL; k++) g.len.push(2 + (R() * 8 | 0));
+  for (let i = 0; i < MAXN * MAXN; i++) g.W[i] = gauss() * 0.9;
+  for (let i = 0; i < MAXN * NIN; i++) g.I[i] = gauss() * 0.8;
+  for (let i = 0; i < MAXN; i++) { g.th[i] = gauss(); g.tau[i] = 1 + R() * 8; }
+  g.th[0] += 0.8; return g;
+}
+function mutate(p) {
+  const g = { ...p, len: p.len.slice(), W: new Float32Array(p.W), I: new Float32Array(p.I), th: new Float32Array(p.th), tau: new Float32Array(p.tau) };
+  const mf = (v, s, a, b) => clamp(v + gauss() * s, a, b);
+  if (R() < 0.2) g.coreN = clamp(g.coreN + (R() < .5 ? -2 : 2), 4, 30);
+  if (R() < 0.1) g.nL = clamp(g.nL + (R() < .5 ? -1 : 1), 0, MAXL);
+  if (R() < 0.04) g.sym = !g.sym;
+  for (let k = 0; k < MAXL; k++) if (R() < 0.15) g.len[k] = clamp(g.len[k] + (R() < .5 ? -1 : 1), 1, MAXSEG);
+  g.ang0 += gauss() * 0.1; g.segLen = mf(g.segLen, 0.1, 3.2, 5); g.dphi += gauss() * 0.15; g.waveK = mf(g.waveK, 0.08, 0, 1.6); g.bendGain = mf(g.bendGain, 0.05, 0, 1);
+  g.hueC = (g.hueC + gauss() * 0.02 + 1) % 1; g.hueL = (g.hueL + gauss() * 0.02 + 1) % 1; g.alpha = mf(g.alpha, 0.05, 0, 1); g.repro = mf(g.repro, 0.5, 3.5, 20);
+  const m = g.m;
+  for (let i = 0; i < m; i++) { for (let j = 0; j < m; j++) if (R() < 0.08) g.W[i * MAXN + j] += gauss() * 0.4; for (let k = 0; k < NIN; k++) if (R() < 0.08) g.I[i * NIN + k] += gauss() * 0.4;
+    if (R() < 0.08) g.th[i] += gauss() * 0.3; if (R() < 0.08) g.tau[i] = clamp(g.tau[i] * (1 + gauss() * 0.2), 1, 12); }
+  // complexificação sem teto baixo: neurônio novo entra quase neutro (estilo NEAT), até 32
+  if (R() < 0.12 && g.m < MAXN) { const n = g.m; g.m++; for (let j = 0; j < MAXN; j++) { g.W[n * MAXN + j] = gauss() * 0.15; g.W[j * MAXN + n] = gauss() * 0.15; } for (let k = 0; k < NIN; k++) g.I[n * NIN + k] = gauss() * 0.15; g.th[n] = gauss() * 0.3; g.tau[n] = 1 + R() * 8; }
+  else if (R() < 0.03 && g.m > 5) g.m--;
+  return g;
+}
+// genomas evoluídos na versão 2 (12 neurônios, 11 entradas) convertidos para o formato maior
+function fromV2(s) {
+  const g = { ...s, len: s.len.slice(), W: new Float32Array(MAXN * MAXN), I: new Float32Array(MAXN * NIN), th: new Float32Array(MAXN), tau: new Float32Array(MAXN) };
+  const n0 = Math.round(Math.sqrt(s.W.length)), k0 = s.I.length / n0;
+  for (let i = 0; i < n0; i++) { for (let j = 0; j < n0; j++) g.W[i * MAXN + j] = s.W[i * n0 + j]; for (let k = 0; k < k0; k++) g.I[i * NIN + (k === k0 - 1 ? NIN - 1 : k)] = s.I[i * k0 + k]; g.th[i] = s.th[i]; g.tau[i] = s.tau[i]; }
+  for (let i = n0; i < MAXN; i++) { g.tau[i] = 1 + R() * 8; g.th[i] = gauss() * 0.3; }
+  return g;
+}
+function packGenome(g) {
+  const a = new Float32Array(GS);
+  a.set([g.segLen, g.waveK, g.bendGain, g.dphi, g.ang0, g.nL, g.sym ? 1 : 0, g.alpha, g.m, g.coreN, g.hueC, g.hueL, g.repro], 0);
+  a.set(g.W, 32); a.set(g.I, 32 + 1024); a.set(g.th, 1568); a.set(g.tau, 1600); return a;
+}
+// ====================== estado CPU ======================
+let dev, ctx, fmt, B = {}, P = {}, BG, RBG, orgs, pinfoCPU, freeP, freeO, stepCPU = 0, syncN = 0, totalSteps = 0;
+let muscles = 1, useEvo = true, speed = +(QS.get('k') || 32), cam = { x: CX, y: CY, z: 0 }, camT = null, picked = -1, history = [];
+const stats = { born: 0, died: 0, eaten: 0, immig: 0 };
+const pending = { pp: new Map(), pi: new Map(), os: [], gen: [], delta: new Map() };
+let hiP = 0, hiO = 0;
+function setP(i, x, y, org, meta, prev, prev2) { if (i >= hiP) hiP = i + 1; pinfoCPU[i * 4] = org; pinfoCPU[i * 4 + 1] = meta; pinfoCPU[i * 4 + 2] = prev; pinfoCPU[i * 4 + 3] = prev2; pending.pi.set(i, 1); if (x !== null) pending.pp.set(i, [x, y]); }
+function freeParticle(i) { if (pinfoCPU[i * 4] === NONE) return; pinfoCPU[i * 4] = NONE; pending.pi.set(i, 1); freeP.push(i); }
+function newOrg(g, x, y, parent) {
+  if (!freeO.length) return null; const slot = freeO.pop(); if (slot >= hiO) hiO = slot + 1;
+  const o = { slot, g, core: [], limbs: [[], [], [], [], [], []], anchors: [-1, -1, -1, -1, -1, -1], cx: x, cy: y, e: 2.2, bornStep: stepCPU, bornSync: syncN, spent: [], gen: parent ? parent.gen + 1 : 0, spd: 0, aggr: 0, hd: 0 };
+  orgs.set(slot, o);
+  const st = new Float32Array(OS); st[0] = x; st[1] = y; st[2] = R() * 6.28; st[3] = R() * 6.28; st[7] = parent ? 2.2 : 3; st[8] = 0.3; st[9] = 0.06; st[12] = 0.5; st[15] = 1;
+  for (let l = 0; l < 6; l++) st[20 + l] = 1;
+  pending.os.push([slot, st]); pending.gen.push([slot, packGenome(g)]);
+  const n = Math.min(6, g.coreN);
+  for (let k = 0; k < n && freeP.length; k++) { const i = freeP.pop(); setP(i, x + gauss() * 3, y + gauss() * 3, slot, 0, NONE, NONE); o.core.push(i); }
+  return o;
+}
+function cutLimb(o, l, from) { const L = o.limbs[l]; for (let s = L.length - 1; s >= from; s--) freeParticle(L[s]); L.length = from; if (from === 0) o.anchors[l] = -1; }
+function removeParticle(o, i) {
+  const m = pinfoCPU[i * 4 + 1];
+  if (m & 1) { cutLimb(o, (m >> 2) & 7, (m >> 5) & 31); return; }
+  const k = o.core.indexOf(i); if (k >= 0) o.core.splice(k, 1);
+  for (let l = 0; l < MAXL; l++) if (o.anchors[l] === i) cutLimb(o, l, 0);
+  freeParticle(i);
+}
+function killOrg(o) { for (let l = 0; l < MAXL; l++) cutLimb(o, l, 0); for (const i of o.core) freeParticle(i); o.core = []; orgs.delete(o.slot); freeO.push(o.slot); pending.os.push([o.slot, null]); pending.delta.delete(o.slot); stats.died++; }
+const limbLen = (o, l) => o.g.sym ? o.g.len[0] : o.g.len[l];
+function complete(o) { if (o.core.length < o.g.coreN) return false; for (let l = 0; l < o.g.nL; l++) if (o.limbs[l].length < limbLen(o, l)) return false; return true; }
+function addDelta(o, d) { pending.delta.set(o.slot, (pending.delta.get(o.slot) || 0) + d); o.spent.push([syncN, d]); }
+function randInDish(m) { const a = R() * 6.283, r = Math.sqrt(R()) * (DISH - m); return [CX + Math.cos(a) * r, CY + Math.sin(a) * r]; }
+
+// ====================== lógica de vida (CPU, a cada leitura) ======================
+function lifeLogic(sum, ev, readStep, reqSync, stepsPer) {
+  stepCPU = readStep;
+  const nev = Math.min(ev[0], MAXEV); const eatenNow = new Set();
+  for (let k = 0; k < nev; k++) { const es = ev[1 + 2 * k], vi = ev[2 + 2 * k]; const eo = orgs.get(es); const vs = pinfoCPU[vi * 4]; if (!eo || vs === NONE || vs === es || eatenNow.has(vi)) continue;
+    const vo = orgs.get(vs); if (!vo || vo.bornSync >= reqSync || eo.bornSync >= reqSync) continue; eatenNow.add(vi); removeParticle(vo, vi); addDelta(eo, 0.3); stats.eaten++; }
+  const budgetSeg = Math.max(1, Math.round(stepsPer / 6));
+  for (const o of [...orgs.values()]) {
+    if (o.bornSync >= reqSync) continue;
+    o.spent = o.spent.filter(x => x[0] >= reqSync);
+    const q = o.slot * 8; o.cx = sum[q]; o.cy = sum[q + 1]; o.e = sum[q + 2] + o.spent.reduce((a, x) => a + x[1], 0) + (pending.delta.get(o.slot) || 0); o.hd = sum[q + 3]; o.spd = sum[q + 4]; o.aggr = sum[q + 5];
+    if (!isFinite(o.cx)) { killOrg(o); continue; }
+    if (o.core.length < 2 || readStep - o.bornStep > LIFE) { killOrg(o); continue; }
+    if (o.e < 0) { addDelta(o, 0.3); let done = false; for (let l = MAXL - 1; l >= 0 && !done; l--) if (o.limbs[l].length) { cutLimb(o, l, o.limbs[l].length - 1); done = true; } if (!done) removeParticle(o, o.core[o.core.length - 1]); if (o.core.length < 2) killOrg(o); continue; }
+    // crescer
+    let e = o.e, grown = 0;
+    while (e > 1.2 && grown < budgetSeg && freeP.length) {
+      if (o.core.length < o.g.coreN) { const i = freeP.pop(); setP(i, o.cx + gauss() * 3, o.cy + gauss() * 3, o.slot, 0, NONE, NONE); o.core.push(i); e -= 0.6; addDelta(o, -0.6); grown++; continue; }
+      let did = false;
+      for (let l = 0; l < o.g.nL && e > 1.2 && freeP.length; l++) {
+        const L = o.limbs[l]; if (L.length >= limbLen(o, l)) continue;
+        let prev, prev2;
+        if (!L.length) { const a = o.core[(R() * o.core.length) | 0]; o.anchors[l] = a; prev = a; prev2 = NONE; }
+        else { prev = L[L.length - 1]; prev2 = L.length >= 2 ? L[L.length - 2] : o.anchors[l]; }
+        const i = freeP.pop(); setP(i, o.cx, o.cy, o.slot, 1 | 2 | (l << 2) | (L.length << 5), prev, prev2); L.push(i); e -= 0.6; addDelta(o, -0.6); did = true; grown++;
+      }
+      if (!did) break; break; // um segmento por membro por leitura
+    }
+    if (e > o.g.repro && complete(o) && freeP.length > 40 && freeO.length) {
+      const a = o.hd + Math.PI + gauss() * 0.5, x = o.cx + Math.cos(a) * 25, y = o.cy + Math.sin(a) * 25;
+      if (Math.hypot(x - CX, y - CY) < DISH - 10) { const c = newOrg(mutate(o.g), x, y, o); if (c) { addDelta(o, -4); stats.born++; } }
+    }
+  }
+  if ((readStep % 1200 < stepsPer || orgs.size < 6) && freeP.length > 400 && freeO.length) { const [x, y] = randInDish(60); newOrg(randomGenome(), x, y, null); stats.immig++; }
+}
+function flush() {
+  const q = dev.queue;
+  if (pending.pp.size) { for (const [i, [x, y]] of pending.pp) q.writeBuffer(B.pp, i * 16, new Float32Array([x, y, 0, 0])); pending.pp.clear(); }
+  if (pending.pi.size) { // agrupa índices contíguos
+    const idx = [...pending.pi.keys()].sort((a, b) => a - b); let s = 0;
+    while (s < idx.length) { let e = s; while (e + 1 < idx.length && idx[e + 1] === idx[e] + 1) e++; q.writeBuffer(B.pinfo, idx[s] * 16, pinfoCPU, idx[s] * 4, (idx[e] - idx[s] + 1) * 4); s = e + 1; }
+    pending.pi.clear(); }
+  for (const [slot, st] of pending.os) { if (st) q.writeBuffer(B.os, slot * OS * 4, st); else q.writeBuffer(B.os, (slot * OS + 15) * 4, new Float32Array([0])); } pending.os = [];
+  for (const [slot, g] of pending.gen) q.writeBuffer(B.gen, slot * GS * 4, g); pending.gen = [];
+  for (const [slot, d] of pending.delta) if (orgs.has(slot)) q.writeBuffer(B.os, (slot * OS + 19) * 4, new Float32Array([d])); pending.delta.clear();
+}
+// ====================== GPU ======================
+async function init() {
+  if (!navigator.gpu) throw new Error('Este navegador não tem WebGPU. Use o Chrome ou Edge atualizado no PC.');
+  const ad = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); if (!ad) throw new Error('Nenhuma placa de vídeo WebGPU disponível.');
+  dev = await ad.requestDevice({ requiredLimits: { maxStorageBufferBindingSize: Math.min(ad.limits.maxStorageBufferBindingSize, 256 << 20), maxBufferSize: Math.min(ad.limits.maxBufferSize, 256 << 20), maxStorageBuffersPerShaderStage: Math.min(ad.limits.maxStorageBuffersPerShaderStage, 8) } });
+  dev.lost.then(i => showErr('A GPU desconectou: ' + i.reason + ' ' + i.message)); dev.addEventListener('uncapturederror', e => console.error('GPUERR ' + e.error.message));
+  if (QS.has('off')) { fmt = 'rgba8unorm'; B.off = dev.createTexture({ size: [cv.width, cv.height], format: fmt, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC }); }
+  else { ctx = cv.getContext('webgpu'); fmt = navigator.gpu.getPreferredCanvasFormat(); ctx.configure({ device: dev, format: fmt, alphaMode: 'opaque' }); }
+  const S = GPUBufferUsage.STORAGE, CD = GPUBufferUsage.COPY_DST, CS = GPUBufferUsage.COPY_SRC;
+  const mk = (n, u) => dev.createBuffer({ size: n, usage: u });
+  B.u = mk(32 * 4 + 6 * 16, GPUBufferUsage.UNIFORM | CD);
+  B.pp = mk(NP * 16, S | CD); B.pinfo = mk(NP * 16, S | CD); B.force = mk(NP * 8, S | CD); B.cells = mk((NC + NC * CAP) * 4, S); B.os = mk(NO * OS * 4, S | CD | CS);
+  B.oacc = mk(NO * OA * 4, S | CD); B.gen = mk(NO * GS * 4, S | CD); B.misc = mk(M_END * 4, S | CD | CS);
+  B.ru = mk(32, GPUBufferUsage.UNIFORM | CD);
+  B.stage = [0, 1].map(() => ({ buf: dev.createBuffer({ size: M_FA * 4, usage: GPUBufferUsage.MAP_READ | CD }), busy: false }));
+  B.pick = dev.createBuffer({ size: OS * 4, usage: GPUBufferUsage.MAP_READ | CD }); B.pickBusy = false;
+  const mod = dev.createShaderModule({ code: WG });
+  const info = await mod.getCompilationInfo(); const errs = info.messages.filter(m => m.type === 'error'); if (errs.length) throw new Error('WGSL: ' + errs.map(e => e.lineNum + ': ' + e.message).join('\n'));
+  const bgl = dev.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+    ...[1, 2, 3, 4, 5, 6, 8].map(b => ({ binding: b, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } })), { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }] });
+  const pl = dev.createPipelineLayout({ bindGroupLayouts: [bgl] });
+  for (const e of ['bin', 'contact', 'integrate', 'organism', 'post']) P[e] = dev.createComputePipeline({ layout: pl, compute: { module: mod, entryPoint: e } });
+  BG = dev.createBindGroup({ layout: bgl, entries: [[0, B.u], [1, B.pp], [2, B.pinfo], [3, B.force], [4, B.cells], [5, B.os], [6, B.oacc], [7, B.gen], [8, B.misc]].map(([b, buf]) => ({ binding: b, resource: { buffer: buf } })) });
+  const rmod = dev.createShaderModule({ code: RWG });
+  const rinfo = await rmod.getCompilationInfo(); const rerr = rinfo.messages.filter(m => m.type === 'error'); if (rerr.length) throw new Error('WGSL render: ' + rerr.map(e => e.lineNum + ': ' + e.message).join('\n'));
+  const rbgl = dev.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+    ...[1, 2, 3, 4, 5].map(b => ({ binding: b, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } }))] });
+  const rpl = dev.createPipelineLayout({ bindGroupLayouts: [rbgl] });
+  const add = { color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' } };
+  P.bg = dev.createRenderPipeline({ layout: rpl, vertex: { module: rmod, entryPoint: 'vbg' }, fragment: { module: rmod, entryPoint: 'fbg', targets: [{ format: fmt }] }, primitive: { topology: 'triangle-list' } });
+  P.pt = dev.createRenderPipeline({ layout: rpl, vertex: { module: rmod, entryPoint: 'vpt' }, fragment: { module: rmod, entryPoint: 'fpt', targets: [{ format: fmt, blend: add }] }, primitive: { topology: 'triangle-list' } });
+  P.ln = dev.createRenderPipeline({ layout: rpl, vertex: { module: rmod, entryPoint: 'vln' }, fragment: { module: rmod, entryPoint: 'fln', targets: [{ format: fmt, blend: add }] }, primitive: { topology: 'line-list' } });
+  RBG = dev.createBindGroup({ layout: rbgl, entries: [[0, B.ru], [1, B.pp], [2, B.pinfo], [3, B.os], [4, B.gen], [5, B.misc]].map(([b, buf]) => ({ binding: b, resource: { buffer: buf } })) });
+}
+const patches = [];
+function resetWorld() {
+  R = mkRng(seed); patches.length = 0;
+  for (let k = 0; k < 6; k++) patches.push({ a: R() * 6.28, r: DISH * (0.15 + 0.55 * R()), w: (0.05 + 0.04 * R()) * 1000, s: 70 + 70 * R(), ph: R() * 6.28 });
+  orgs = new Map(); pinfoCPU = new Uint32Array(NP * 4).fill(NONE); freeP = []; for (let i = NP - 1; i >= 0; i--) freeP.push(i); freeO = []; for (let i = NO - 1; i >= 0; i--) freeO.push(i);
+  stepCPU = 0; totalSteps = 0; hiP = 0; hiO = 0; history = []; picked = -1; Object.assign(stats, { born: 0, died: 0, eaten: 0, immig: 0 });
+  pending.pp.clear(); pending.pi.clear(); pending.os = []; pending.gen = []; pending.delta.clear();
+  const zero = (b, n) => dev.queue.writeBuffer(b, 0, new Uint8Array(n));
+  zero(B.pp, NP * 16); dev.queue.writeBuffer(B.pinfo, 0, pinfoCPU); zero(B.force, NP * 8); zero(B.os, NO * OS * 4); zero(B.oacc, NO * OA * 4);
+  // comida começa cheia
+  const misc = new Int32Array(M_END); const sw = new Float32Array(1);
+  for (let i = 0; i < G * G; i++) { const x = (i % G + .5) * GC, y = ((i / G | 0) + .5) * GC; const d = Math.hypot(x - CX, y - CY); misc[M_FB + i] = Math.exp(-0.5 * ((DISH - 30 - d) / 30) ** 2) * 1e6; }
+  dev.queue.writeBuffer(B.misc, 0, misc);
+  const nf = +(QS.get('f') || Math.round(NP / 900));
+  const starts = (useEvo && window.START) ? START : null;
+  for (let k = 0; k < nf; k++) { const [x, y] = randInDish(60); let g = randomGenome(); if (starts) g = fromV2(starts[k % starts.length]); newOrg(g, x, y, null); }
+  flush(); cam = { x: CX, y: CY, z: 0 }; camT = null;
+}
+function uniforms() {
+  const t = stepCPU / 60; const buf = new ArrayBuffer(32 * 4 + 6 * 16), f = new Float32Array(buf), u = new Uint32Array(buf);
+  f[0] = W; f[1] = DISH; f[2] = t; f[3] = muscles; u[4] = hiP; u[5] = hiO; u[6] = HG; u[7] = G; u[8] = patches.length; f[9] = LIFE;
+  patches.forEach((p, k) => { const a = p.a + t / p.s; f[12 + k * 4] = CX + Math.cos(a) * p.r; f[13 + k * 4] = CY + Math.sin(a * 1.3 + p.ph) * p.r * 0.8; f[14 + k * 4] = p.w * (W / 1000); f[15 + k * 4] = 1; });
+  dev.queue.writeBuffer(B.u, 0, buf);
+}
+function encodeSteps(enc, k) {
+  const ps = enc.beginComputePass(); ps.setBindGroup(0, BG);
+  const wp = Math.max(1, Math.ceil(hiP / 256)), wc = Math.ceil(NC / 256), wo = Math.max(1, Math.ceil(hiO / 64)), wf = Math.ceil(G * G / 256);
+  const SK = (QS.get('skip') || '').split(',');
+  const wpost = Math.ceil((G * G + NC) / 256);
+  for (let s = 0; s < k; s++) {
+    if (!SK.includes('bin')) ps.setPipeline(P.bin), ps.dispatchWorkgroups(wp);
+    if (!SK.includes('contact')) ps.setPipeline(P.contact), ps.dispatchWorkgroups(wp);
+    if (!SK.includes('integrate')) ps.setPipeline(P.integrate), ps.dispatchWorkgroups(wp);
+    if (!SK.includes('organism')) ps.setPipeline(P.organism), ps.dispatchWorkgroups(wo);
+    if (!SK.includes('post')) ps.setPipeline(P.post), ps.dispatchWorkgroups(wpost);
+  }
+  ps.end();
+}
+function render(enc) {
+  const w = cv.width, h = cv.height; const fit = Math.min(w, h) / (DISH * 2.1);
+  if (cam.z === 0) cam.z = fit;
+  const tz = camT ? fit * 9 : fit, tx = camT ? camT.x : (cam.zx ?? CX), ty = camT ? camT.y : (cam.zy ?? CY);
+  cam.x += (tx - cam.x) * 0.12; cam.y += (ty - cam.y) * 0.12; cam.z += ((cam.userZ && !camT ? cam.userZ : tz) - cam.z) * 0.08;
+  dev.queue.writeBuffer(B.ru, 0, new Float32Array([cam.x, cam.y, cam.z, 0, w / 2, h / 2, picked, 0]));
+  const rp = enc.beginRenderPass({ colorAttachments: [{ view: B.off ? B.off.createView() : ctx.getCurrentTexture().createView(), loadOp: 'clear', clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' }] });
+  rp.setBindGroup(0, RBG);
+  rp.setPipeline(P.bg); rp.draw(3);
+  rp.setPipeline(P.ln); rp.draw(2, Math.max(1, hiP));
+  rp.setPipeline(P.pt); rp.draw(6, Math.max(1, hiP));
+  rp.end();
+}
+// ====================== laço ======================
+let lastT = performance.now(), lastSteps = 0, frame = 0, realX = 0, fps = 0, running = true, gpuMs = 0;
+const mx = { dir: 1 }; let inflight = 0, lastDone = 0, gpuFrameMs = 8, cpuMs = 0, usPerStep = 0;
+async function frameLoop() {
+  if (!running) return;
+  // a GPU não espera a leitura: manda passos sempre que houver no máximo 2 lotes na fila; a cópia para leitura só vai quando há um buffer livre
+  const st = B.stage.find(s => !s.busy); const k = inflight < 2 ? speed : 0; uniforms();
+  const enc = dev.createCommandEncoder();
+  if (k) { encodeSteps(enc, k); totalSteps += k; if (st) enc.copyBufferToBuffer(B.misc, 0, st.buf, 0, M_FA * 4); }
+  if (picked >= 0 && !B.pickBusy) enc.copyBufferToBuffer(B.os, picked * OS * 4, B.pick, 0, OS * 4);
+  if (!document.hidden && !QS.has('norender') && frame % (+QS.get('rf') || 1) === 0) render(enc);
+  dev.queue.submit([enc.finish()]);
+  if (k) { inflight++; const wasBusy = inflight > 1; dev.queue.onSubmittedWorkDone().then(() => { const now = performance.now(); inflight--;
+    if (wasBusy && lastDone) { gpuFrameMs = gpuFrameMs * 0.8 + (now - lastDone) * 0.2; usPerStep = usPerStep * 0.8 + (now - lastDone) / k * 1000 * 0.2; } lastDone = now; }); }
+  const reqSync = ++syncN; const myPick = picked >= 0 && !B.pickBusy ? picked : -1;
+  if (myPick >= 0) { B.pickBusy = true; B.pick.mapAsync(GPUMapMode.READ).then(() => { const a = new Float32Array(B.pick.getMappedRange().slice(0)); B.pick.unmap(); B.pickBusy = false; showPick(myPick, a); }); }
+  if (k && st) { st.busy = true;
+    st.buf.mapAsync(GPUMapMode.READ).then(() => {
+      const c0 = performance.now();
+      const raw = st.buf.getMappedRange(); const i32 = new Int32Array(raw); const readStep = i32[0]; const ev = i32.slice(M_EV, M_SUM); const sum = new Float32Array(raw.slice(M_SUM * 4, M_FA * 4)); st.buf.unmap(); st.busy = false;
+      dev.queue.writeBuffer(B.misc, M_EV * 4, new Int32Array([0]));
+      lifeLogic(sum, ev, readStep, reqSync, Math.max(k, readStep - stepCPU)); flush();
+      cpuMs = cpuMs * 0.9 + (performance.now() - c0) * 0.1;
+    }); }
+  // "máx": procura sozinho o número de passos por quadro que dá a maior velocidade real
+  if (window.__max && frame % 20 === 0) {
+    const now = performance.now(), rate = (totalSteps - (mx.steps || 0)) / ((now - (mx.t || now - 1)) / 1000); mx.steps = totalSteps; mx.t = now;
+    if (mx.last && rate < mx.last * 0.97) mx.dir = -mx.dir; mx.last = rate;
+    speed = Math.round(clamp(speed * (mx.dir > 0 ? 1.25 : 0.8), 16, 8192));
+  }
+  frame++;
+  if (frame % 15 === 0) hudUpdate();
+  requestAnimationFrame(frameLoop);
+}
+function hudUpdate() {
+  const now = performance.now(); const dt = (now - lastT) / 1000; realX = (totalSteps - lastSteps) / dt / 60; fps = 15 / dt; lastT = now; lastSteps = totalSteps;
+  const O = [...orgs.values()]; const av = f => O.length ? O.reduce((a, o) => a + f(o), 0) / O.length : 0;
+  const nl = o => o.limbs.filter(l => l.length).length; let np = 0; for (const o of O) np += o.core.length + o.limbs.reduce((a, l) => a + l.length, 0);
+  const meanM = av(o => o.g.m), maxM = Math.max(0, ...O.map(o => o.g.m)), top = O.map(o => o.spd * 60).sort((a, b) => b - a).slice(0, 10);
+  if (frame % 60 === 0) { history.push([stepCPU / 60, meanM, maxM]); if (history.length > 400) history.splice(0, history.length - 400); drawChart(); }
+  live.innerHTML = `<span>Tempo simulado</span><span>${(stepCPU / 60 / 60).toFixed(1)} min</span><span>Velocidade real</span><span>${realX.toFixed(0)}× (${speed} passos/quadro)</span><span>Quadros/s</span><span>${fps.toFixed(0)}</span>
+  <span>Organismos</span><span>${O.length}</span><span>Partículas</span><span>${np.toLocaleString('pt-BR')}</span><span>Geração mais alta</span><span>${Math.max(0, ...O.map(o => o.gen))}</span>
+  <span>Neurônios: média / maior</span><span>${meanM.toFixed(1)} / ${maxM}</span><span>Membros por bicho</span><span>${av(nl).toFixed(1)}</span><span>10 mais rápidos</span><span>${(top.reduce((a, b) => a + b, 0) / Math.max(1, top.length)).toFixed(1)} u/s</span><span>Predações</span><span>${stats.eaten}</span><span>GPU por passo</span><span>${usPerStep.toFixed(0)} µs</span><span>CPU por leitura</span><span>${cpuMs.toFixed(1)} ms</span>`;
+  window.__stats = { t: stepCPU / 60, realX, fps, orgs: O.length, parts: np, maxGen: Math.max(0, ...O.map(o => o.gen)), meanM, maxM, limbs: av(nl), top10: top.reduce((a, b) => a + b, 0) / Math.max(1, top.length), ...stats, speed, usPerStep, cpuMs };
+}
+function drawChart() {
+  const c = chart.getContext('2d'), w = chart.width, h = chart.height; c.clearRect(0, 0, w, h); if (history.length < 2) return;
+  c.strokeStyle = 'rgba(255,255,255,.12)'; c.lineWidth = 1; for (const v of [6, 12, 24, 32]) { const y = h - 6 - v / 32 * (h - 12); c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); c.fillStyle = 'rgba(255,255,255,.35)'; c.font = '18px system-ui'; c.fillText(v, 4, y - 3); }
+  const t0 = history[0][0], t1 = history[history.length - 1][0] || 1;
+  for (const [idx, col] of [[1, '#dfe6ee'], [2, '#7fe0c4']]) { c.strokeStyle = col; c.lineWidth = 3; c.beginPath(); history.forEach((p, i) => { const x = 30 + (p[0] - t0) / Math.max(1e-3, t1 - t0) * (w - 34), y = h - 6 - p[idx] / 32 * (h - 12); i ? c.lineTo(x, y) : c.moveTo(x, y); }); c.stroke(); }
+}
+function showPick(slot, a) {
+  const o = orgs.get(slot); if (!o) { info.innerHTML = '<div class="small">Esse bicho morreu.</div>'; picked = -1; camT = null; return; }
+  camT = { x: a[0], y: a[1] }; const g = o.g; const k = o.limbs.filter(l => l.length).length; const lens = o.limbs.filter(l => l.length).map(l => l.length);
+  const outs = []; for (let j = 0; j < g.m; j++) outs.push(1 / (1 + Math.exp(-(a[32 + j] + g.th[j]))));
+  info.style.display = 'block';
+  info.innerHTML = `<h1>Bicho ${slot}</h1><div class="k"><span>Geração</span><span>${o.gen}</span><span>Corpo</span><span>${k ? k + ' membro' + (k > 1 ? 's' : '') + ' (' + lens.join(', ') + ')' : 'só miolo'}</span><span>Miolo</span><span>${o.core.length}</span>
+  <span>Dieta</span><span>${g.alpha > 0.6 ? 'luz (verde)' : g.alpha < 0.4 ? 'borda (azul)' : 'mista'}</span><span>Velocidade</span><span>${(a[6] * 60).toFixed(1)} u/s</span><span>Energia</span><span>${a[7].toFixed(2)}</span>
+  <span>Ritmo / força</span><span>${(a[9] * 60 / 6.28).toFixed(1)} Hz / ${a[8].toFixed(2)}</span><span>Agressão</span><span>${a[11].toFixed(2)}</span><span>Controle por membro</span><span>${g.m > 5 ? Math.min(6, g.m - 5) + ' de ' + Math.max(1, g.nL) : 'não'}</span></div>
+  <h2>Cérebro ao vivo (${g.m} neurônios)</h2><div class="neur">${outs.map((v, i) => `<div style="height:${(v * 100).toFixed(0)}%;opacity:${i < 5 ? 1 : i < 11 ? .8 : .45}"></div>`).join('')}</div>
+  <div class="small">1 a 5: força, ritmo, virar, agressão, rigidez. 6 a 11: força de cada membro. O resto: memória e ritmo interno.</div>`;
+}
+function showErr(m) { err.style.display = 'flex'; err.innerHTML = '<div><h1>Não deu para iniciar</h1><div class="small" style="white-space:pre-wrap">' + m + '</div></div>'; running = false; }
+// ====================== UI ======================
+function resize() { const d = Math.min(2, devicePixelRatio || 1); cv.width = innerWidth * d; cv.height = innerHeight * d; cam.z = 0; }
+addEventListener('resize', resize);
+[1, 8, 32, 128, 512, 'máx'].forEach(v => { const b = document.createElement('button'); b.textContent = v === 'máx' ? 'máx' : v; if (v === speed) b.className = 'on';
+  b.onclick = () => { window.__max = v === 'máx'; if (v !== 'máx') speed = v; else { speed = Math.max(speed, 256); mx.dir = 1; mx.last = 0; mx.steps = totalSteps; mx.t = performance.now(); } [...spd.children].forEach(x => x.className = ''); b.className = 'on'; }; spd.appendChild(b); });
+reset.onclick = () => { seed = Math.random() * 1e6 | 0; resetWorld(); };
+mus.onclick = () => { muscles = muscles ? 0 : 1; mus.className = muscles ? 'on' : ''; };
+seeEvo.onclick = () => { useEvo = !useEvo; seeEvo.className = useEvo ? 'on' : ''; seeEvo.textContent = useEvo ? 'Evoluídos' : 'Do zero'; resetWorld(); };
+function toWorld(e) { const r = cv.getBoundingClientRect(), d = cv.width / r.width; return [cam.x + ((e.clientX - r.left) * d - cv.width / 2) / cam.z, cam.y + ((e.clientY - r.top) * d - cv.height / 2) / cam.z]; }
+cv.onpointerdown = e => { const [x, y] = toWorld(e); let best = -1, bd = (30 / cam.z * 3) ** 2 + 400;
+  for (const o of orgs.values()) { const d = (o.cx - x) ** 2 + (o.cy - y) ** 2; if (d < bd) { bd = d; best = o.slot; } }
+  picked = best; if (best < 0) { camT = null; info.style.display = 'none'; } };
+cv.addEventListener('wheel', e => { e.preventDefault(); const fit = Math.min(cv.width, cv.height) / (DISH * 2.1); cam.userZ = clamp((cam.userZ || cam.z) * Math.exp(-e.deltaY * 0.0015), fit, fit * 30);
+  const [x, y] = toWorld(e); cam.zx = x; cam.zy = y; }, { passive: false });
+if (innerWidth < 700) hud.classList.add('min');
+window.__shot = async () => { const w = cv.width, h = cv.height, bpr = Math.ceil(w * 4 / 256) * 256; const b = dev.createBuffer({ size: bpr * h, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const e = dev.createCommandEncoder(); e.copyTextureToBuffer({ texture: B.off }, { buffer: b, bytesPerRow: bpr }, [w, h]); dev.queue.submit([e.finish()]); await b.mapAsync(GPUMapMode.READ);
+  const src = new Uint8Array(b.getMappedRange()); const c2 = document.createElement('canvas'); c2.width = w; c2.height = h; const x = c2.getContext('2d'); const im = x.createImageData(w, h);
+  for (let y = 0; y < h; y++) im.data.set(src.subarray(y * bpr, y * bpr + w * 4), y * w * 4); b.unmap(); x.putImageData(im, 0, 0); return c2.toDataURL('image/png'); };
+window.__v3 = { orgs: () => orgs, setSpeed: k => speed = k, pick: s => picked = s };
+(async () => { try { resize(); await init(); resetWorld(); requestAnimationFrame(frameLoop); } catch (e) { showErr(String(e && e.message || e)); console.error(e); } })();
+</script>
+<script>window.START=[{"coreN":6,"nL":1,"sym":true,"len":[7,8,9,3,5,5],"ang0":4.875441945590763,"segLen":3.5424653690314742,"dphi":5.310816990345502,"waveK":0.1674809986109114,"bendGain":0.758758938627298,"hueC":0.655859651729926,"hueL":0.2854121648342083,"alpha":0.9406773641695282,"repro":9.924381914880431,"m":7,"W":[0.261,-1.314,-1.166,1.956,1.98,1.926,-0.033,0.019,-0.187,-0.914,0.047,-0.51,-0.049,-0.137,0.608,0.039,-0.272,1.972,0.142,1.856,1.406,-1.077,-0.395,1.938,0.018,1.124,0.459,-1.28,0.589,-0.824,0.207,-1.355,-0.2,1.255,0.521,0.721,-0.061,-1.004,-0.068,0.615,0.27,0.116,-0.159,-1.325,0.131,-0.586,1.068,-0.514,-1.515,2.545,-0.184,1.184,1.47,0.235,0.145,1.273,0.783,-0.391,0.82,0.991,0.879,-0.135,0.62,1.367,0.721,-0.923,-0.152,0.106,0.635,0.784,1.602,0.861,-0.247,-0.056,0.094,-0.093,0.282,-0.212,-0.174,0.013,-0.001,0.07,0.271,-0.167,0.87,1.43,1.366,-0.107,0.951,1.576,-0.016,0.903,2.181,-1.072,0.254,-1.827,2.295,-0.767,0.361,1.516,-0.307,-1.011,0.083,-1.854,-1.018,-0.181,-0.539,1.284,-1.142,-1.501,-2.438,-0.068,2.073,-0.642,-0.088,0.139,0.548,-0.131,0.694,0.888,0.506,0.857,-1.384,0.936,-0.039,-0.348,-0.059,0.491,-0.871,2.153,-1.238,-0.657,1.322,1.724,1.174,1.409,-0.21,-0.24,0.237,0.748,1.44,2.149,0.98,0.221],"I":[0.175,-0.801,0.414,-1.397,-2.172,-0.871,0.187,0.135,-0.989,0.316,-0.501,-0.39,0.813,0.795,1.366,-0.686,0.019,0.437,0.054,-0.686,-2.364,0.341,1.545,-0.278,-1.665,0.026,-0.524,-0.589,-1.337,-1.908,0.685,0.995,-0.289,0.369,-0.602,-1.938,-0.995,-0.805,0.238,-1.107,-0.601,0.235,-0.324,-0.296,-0.349,-0.065,-0.727,0.6,-0.461,-0.766,-0.941,-0.866,0.098,-0.09,1.742,0.989,-1.158,-0.255,-1.437,-2.257,0.381,0.354,0.154,0.119,-0.481,-0.588,0.125,0.031,-0.363,-0.463,0.133,-0.396,-0.097,-0.003,-0.037,0.126,0.082,0.607,-1.0,-0.106,0.168,0.237,0.37,2.076,-0.525,0.184,-0.478,-1.446,-1.331,1.669,2.366,0.324,1.583,-0.768,0.656,0.681,0.661,1.038,0.404,1.004,0.361,-2.199,-0.217,0.756,-0.667,-1.033,0.092,0.196,0.411,1.0,-0.314,-1.092,1.742,0.745,-1.405,-0.852,-0.163,-0.891,3.605,0.53,-1.83,1.375,-0.233,-0.099,-0.45,0.793,-0.438,0.13,0.547,0.086,0.07,-0.599],"th":[1.161,-1.723,-1.687,0.227,-0.45,0.909,-0.839,-0.483,0.109,-2.714,2.922,1.173],"tau":[1.359,2.202,4.465,12,1.591,5.42,4.703,4.992,7.161,6.347,6.243,6.883]},{"coreN":6,"nL":1,"sym":true,"len":[8,8,9,3,5,5],"ang0":4.923158767723935,"segLen":3.556123521614695,"dphi":5.418928894822111,"waveK":0.22955842851038025,"bendGain":0.7887300688725647,"hueC":0.6626599683088781,"hueL":0.27586695308661535,"alpha":0.9830960720257939,"repro":8.748147108071496,"m":6,"W":[0.261,-1.314,-1.166,1.956,1.98,1.926,0.084,0.019,-0.59,-0.914,0.047,-0.51,-0.049,-0.137,0.425,0.039,-0.272,1.972,0.539,2.063,0.111,-1.077,-0.395,1.816,0.018,1.124,0.459,-1.28,0.589,-0.824,0.246,-1.355,-0.2,1.255,0.521,0.721,0.766,-1.004,0.675,0.615,0.27,0.116,-0.064,-1.325,0.298,-0.586,0.92,-0.514,-1.515,2.545,-0.184,1.184,1.47,0.235,0.644,1.273,0.783,-0.391,0.82,0.991,0.879,-0.135,0.62,1.367,0.721,-0.923,0.062,0.106,0.635,0.784,1.602,0.861,0.469,-0.539,-0.107,-0.38,-0.078,-0.093,0.01,-0.601,-0.261,0.233,-0.066,0.222,0.87,1.43,1.366,-0.107,0.951,1.576,-0.05,0.903,2.181,-1.072,0.254,-1.827,2.295,-0.767,0.361,1.516,-0.307,-1.011,0.144,-1.854,-1.018,-0.181,-0.539,1.284,-1.142,-1.501,-2.438,-0.068,1.283,-0.642,-0.002,0.139,0.548,-0.131,0.694,0.888,0.506,0.857,-1.384,0.936,-0.039,-0.348,-0.11,0.491,-0.871,2.153,-1.516,-0.657,1.322,1.815,1.174,1.409,-0.21,-0.24,0.522,0.748,1.44,2.149,0.98,0.221],"I":[0.175,-0.801,0.414,-1.397,-2.172,-0.871,0.187,0.135,-0.989,0.316,-0.501,-0.39,0.813,0.795,1.366,-0.686,0.019,0.437,0.054,-0.686,-2.364,0.341,1.545,-0.278,-1.665,0.026,-0.524,-0.589,-1.337,-1.908,0.685,0.995,-0.289,0.369,-0.602,-1.938,-0.995,-0.805,0.238,-1.107,-0.601,0.235,-0.324,-0.296,-0.349,-0.065,-0.727,0.6,-0.461,-0.766,-0.941,-0.866,0.098,-0.09,1.742,0.989,-1.158,-0.255,-1.437,-2.257,0.381,0.354,0.154,0.119,-0.481,-0.588,0.03,-0.031,-0.778,0.362,-0.168,-0.16,-0.045,-0.146,0.04,0.075,-0.213,0.607,-1.0,-0.106,0.168,0.237,0.37,1.863,-0.525,0.184,-0.509,-1.446,-1.331,1.595,1.881,0.324,1.583,-0.768,0.656,0.681,0.661,1.038,0.404,1.004,0.361,-2.199,-0.217,0.756,-0.667,-1.033,0.092,0.196,-0.012,1.0,-0.314,-1.092,1.742,0.745,-1.405,-0.852,-0.163,-0.891,3.605,0.53,-1.83,1.375,-0.162,-0.099,-0.45,0.793,-0.107,0.13,0.547,0.086,0.07,-0.599],"th":[1.161,-1.723,-1.395,0.227,-0.45,0.909,-0.839,-0.483,0.109,-2.714,2.922,1.173],"tau":[1.359,2.202,4.465,12,1.591,5.42,4.703,4.992,7.161,4.503,6.243,6.883]},{"coreN":8,"nL":1,"sym":true,"len":[9,6,6,6,5,5],"ang0":5.58885155354707,"segLen":3.2,"dphi":5.7617546009267855,"waveK":0.141616379209859,"bendGain":0.7588268132669056,"hueC":0.6624377015030514,"hueL":0.1335441065914611,"alpha":1,"repro":7.267142399183803,"m":7,"W":[0.261,-0.877,-0.915,2.454,1.419,0.69,-0.011,0.008,-0.667,-1.066,0.186,-0.35,-0.064,-0.137,0.058,0.285,0.316,1.416,0.183,1.898,0.276,-1.077,-0.039,1.032,0.07,1.157,0.218,-1.214,0.42,-1.652,0.128,-0.859,-0.4,1.177,-0.619,-0.017,0.879,-1.031,1.519,0.51,-0.671,-0.074,0.13,-0.366,-0.402,-0.367,1.026,-0.514,-1.791,1.91,-0.839,0.908,0.818,1.307,0.149,1.118,0.783,0.405,-0.03,0.991,1.506,-0.235,0.333,1.367,0.468,-1.006,0.05,0.106,0.635,0.877,1.203,0.435,0.062,-0.104,-0.109,0.009,0.123,0.094,-0.202,-0.093,0.146,0.744,0.172,-0.142,0.836,1.43,1.366,-0.393,0.63,1.381,-0.24,0.641,2.388,-1.391,0.335,-1.827,1.59,-1.276,0.024,1.516,0.344,-1.011,-0.025,-0.963,-1.75,-0.018,0.523,1.223,-1.776,-0.968,-2.438,-0.068,1.206,-0.744,-0.006,0.325,0.836,-0.568,0.537,1.657,0.692,0.575,-1.035,1.452,-0.039,-0.568,0.143,-0.065,-0.95,2.153,-1.516,-0.951,1.322,2.02,0.646,1.473,-0.21,-0.24,-0.376,0.374,1.334,2.213,0.331,-0.154],"I":[-0.353,-0.438,0.414,-1.206,-1.2,-0.166,0.674,0.139,-0.718,0.707,-0.421,-0.39,0.813,0.459,0.344,0.376,0.866,0.169,-1.556,-0.306,-1.323,0.341,1.414,-0.087,-0.351,-0.168,0.552,-1.537,-0.773,-1.765,0.685,0.295,0.356,0.31,-0.466,-0.63,-0.159,-1.048,0.238,-1.107,-1.106,0.709,-0.324,-0.022,-0.349,-0.156,-0.165,0.683,0.429,-0.766,-0.985,-0.866,0.098,0.738,2.152,0.891,-0.76,-0.255,-0.781,-1.665,0.381,0.283,0.073,-0.57,0.255,-0.495,-0.006,0.112,0.155,-0.227,0.238,0.262,-0.096,-0.057,0.065,0.134,0.59,0.637,-0.113,-0.285,0.168,-0.13,0.137,1.364,0.621,0.184,-0.509,-1.298,-1.536,2.719,1.881,-0.017,0.587,-0.554,0.953,0.749,-0.034,1.094,0.365,0.937,0.361,-1.564,-0.217,1.023,-0.147,-0.462,0.114,0.366,0.287,0.389,0.404,-0.053,1.742,0.213,-0.673,-1.714,-0.69,-0.137,2.311,-0.414,-2.364,1.592,-0.317,-0.033,-0.426,1.937,0.612,0.13,0.457,0.143,0.644,-0.658],"th":[1.738,-1.723,-1.395,-0.205,-0.45,1.194,-0.529,-0.963,0.078,-2.377,2.922,0.869],"tau":[1.56,5.572,4.785,7.797,1.867,5.42,3.288,4.684,6.402,4.271,5.222,9.055]},{"coreN":4,"nL":1,"sym":true,"len":[8,8,9,3,6,4],"ang0":5.080479662917007,"segLen":3.763755122360826,"dphi":5.55747597736442,"waveK":0.19499086619977324,"bendGain":0.7896198690137783,"hueC":0.6174471074366155,"hueL":0.23379077089730527,"alpha":1,"repro":7.319265279773711,"m":6,"W":[0.261,-1.314,-1.166,1.956,1.98,0.69,0.084,0.019,-0.59,-0.914,0.047,-0.51,0.222,-0.137,0.425,0.039,-0.272,2.207,0.539,2.063,0.111,-1.077,-0.475,1.816,0.018,1.124,0.218,-0.859,0.589,-1.388,0.246,-1.135,-0.2,1.255,0.521,0.127,0.766,-1.031,0.675,0.672,0.27,0.116,-0.064,-1.325,0.298,-0.586,0.92,-0.514,-1.515,2.114,-0.184,1.184,1.47,0.235,0.644,1.273,0.686,0.082,0.575,0.991,0.879,-0.135,0.62,1.367,0.619,-0.923,0.062,0.106,0.635,0.784,1.072,0.861,0.203,-0.539,-0.107,-0.38,-0.078,-0.093,0.01,-0.601,-0.261,0.233,0.47,0.222,0.87,1.43,1.366,-0.107,0.951,1.837,-0.05,0.903,2.181,-1.072,-0.03,-1.827,2.295,-0.767,0.361,1.516,-0.307,-1.011,-0.181,-1.735,-1.018,-0.181,-0.539,1.284,-1.142,-0.863,-2.438,-0.068,0.856,-0.642,-0.002,0.139,0.548,-0.786,0.009,0.888,0.506,1.225,-1.384,0.936,-0.039,-0.348,-0.11,0.491,-0.871,2.153,-1.516,-0.657,1.322,1.815,1.174,1.409,-0.21,-0.24,0.522,0.748,1.44,2.149,0.98,0.221],"I":[0.175,-0.801,0.414,-1.397,-2.172,-0.475,1.562,0.135,-0.989,0.316,-0.501,-0.39,0.813,0.795,0.757,-0.116,0.019,0.437,0.054,-0.625,-1.651,0.341,0.848,-0.278,-1.665,0.026,-0.524,-0.589,-1.337,-1.848,0.685,0.995,-0.325,0.369,-0.602,-1.938,-0.159,-0.805,0.275,-1.298,-0.601,0.235,-0.324,-0.022,-0.349,-0.065,-0.727,1.157,-0.461,-0.766,-0.941,-0.866,0.609,-0.09,1.742,1.37,-1.158,-0.255,-1.437,-2.257,0.381,0.702,0.154,0.119,-0.481,-0.343,0.03,-0.031,-0.328,0.42,-0.168,-0.16,-0.045,-0.394,0.04,0.075,0.192,0.607,-1.0,-0.106,0.168,0.237,0.137,1.863,-0.525,0.184,-0.509,-1.446,-1.331,1.595,1.881,0.324,1.38,-0.768,0.953,0.681,0.661,1.038,0.404,1.004,0.361,-2.199,-0.217,1.254,-0.667,-0.977,0.092,0.196,-0.012,1.0,-0.314,-1.845,1.742,0.745,-1.405,-0.953,-0.163,-0.891,3.605,0.53,-1.83,1.375,-0.162,-0.099,-0.45,0.793,0.293,0.13,0.547,0.086,0.07,-0.599],"th":[1.161,-1.723,-1.395,0.227,-0.45,0.497,-0.839,-0.483,0.109,-2.714,2.922,1.173],"tau":[1.359,2.635,4.465,10.907,1.591,5.42,4.703,4.992,7.161,4.503,6.243,6.883]},{"coreN":4,"nL":1,"sym":true,"len":[8,7,9,3,6,5],"ang0":5.047539412396799,"segLen":3.6324325210492123,"dphi":5.4772536145819375,"waveK":0.27534226350002466,"bendGain":0.7300916780047627,"hueC":0.6479796302713468,"hueL":0.2506715278020559,"alpha":1,"repro":7.94237358058398,"m":6,"W":[0.261,-1.314,-1.166,1.956,1.98,1.926,0.084,0.019,-0.59,-0.914,0.047,-0.51,-0.049,-0.137,0.425,0.039,-0.272,1.972,0.539,2.063,0.111,-1.077,-0.475,1.816,0.018,1.124,0.218,-1.28,0.589,-1.754,0.246,-1.355,-0.2,1.255,0.521,0.127,0.766,-1.004,0.675,0.615,0.27,0.116,-0.064,-1.325,0.298,-0.586,0.92,-0.514,-1.515,2.114,-0.184,1.184,1.47,0.235,0.644,1.273,0.783,0.082,0.575,0.991,0.879,-0.135,0.62,1.367,0.619,-0.923,0.062,0.106,0.635,0.784,1.203,0.861,-0.126,-0.539,-0.107,-0.38,-0.078,-0.093,0.01,-0.601,-0.261,0.233,-0.066,0.222,0.87,1.43,1.366,-0.107,0.951,1.576,-0.05,0.903,2.181,-1.072,0.254,-1.827,2.295,-0.767,0.361,1.516,-0.307,-1.011,-0.181,-1.735,-1.018,-0.181,-0.539,1.284,-1.142,-0.863,-2.438,-0.068,1.283,-0.642,-0.002,0.139,0.548,-0.131,0.694,0.888,0.506,0.857,-1.384,0.936,-0.039,-0.348,-0.11,0.491,-0.871,2.153,-1.516,-0.657,1.322,1.815,1.174,1.409,-0.21,-0.24,0.522,0.748,1.44,2.149,0.98,0.221],"I":[0.175,-0.801,0.414,-1.397,-2.172,-0.871,0.674,0.135,-0.989,0.316,-0.501,-0.39,0.813,0.795,0.757,-0.686,0.019,0.437,0.054,-0.625,-2.364,0.341,1.545,-0.278,-1.665,0.026,-0.524,-0.589,-1.337,-1.908,0.685,0.995,-0.325,0.369,-0.602,-1.938,-0.159,-0.805,0.238,-1.107,-0.601,0.235,-0.324,-0.022,-0.349,-0.065,-0.727,0.6,-0.461,-0.766,-0.941,-0.866,0.098,-0.09,1.742,0.989,-1.158,-0.255,-1.437,-2.257,0.381,0.702,0.154,0.119,-0.481,-0.427,0.03,-0.031,-0.778,0.362,-0.168,-0.16,-0.045,-0.146,0.04,0.075,-0.213,0.607,-1.0,-0.106,0.168,0.237,0.37,1.863,-0.525,0.184,-0.509,-1.446,-1.331,1.595,1.881,0.324,1.583,-0.768,0.953,0.681,0.661,1.038,0.404,1.004,0.361,-2.199,-0.217,0.756,-0.667,-1.033,0.092,0.196,-0.012,1.0,-0.314,-1.092,1.742,0.745,-1.405,-0.852,-0.163,-0.891,3.605,0.53,-1.83,1.375,-0.162,-0.099,-0.45,0.793,0.293,0.13,0.547,0.086,0.07,-0.599],"th":[1.161,-1.723,-1.395,0.227,-0.45,0.909,-0.839,-0.483,0.109,-2.714,2.922,1.173],"tau":[1.359,2.202,4.465,10.907,1.591,5.42,4.703,4.992,7.161,4.503,6.243,6.883]},{"coreN":4,"nL":1,"sym":true,"len":[8,8,8,4,6,4],"ang0":5.211313952845183,"segLen":3.686339306852436,"dphi":5.538623680819335,"waveK":0.22790004398785368,"bendGain":0.6458712126544599,"hueC":0.6102794277639223,"hueL":0.25986996062971546,"alpha":1,"repro":8.08157774125037,"m":6,"W":[0.261,-1.314,-1.166,1.956,1.98,1.466,0.084,0.019,-0.59,-0.914,0.047,-0.221,-0.049,-0.137,0.425,-0.027,-0.272,2.207,0.539,2.063,0.111,-1.077,-0.475,1.816,0.018,1.124,0.218,-1.28,0.589,-1.388,0.246,-1.135,-0.2,1.255,0.521,0.127,0.766,-1.031,0.675,0.615,0.27,0.116,-0.064,-1.325,0.389,-0.586,0.92,-0.514,-1.515,2.192,-0.184,1.184,1.47,0.235,0.644,1.273,0.783,0.082,0.575,0.991,0.879,-0.135,0.261,1.367,0.619,-0.923,0.343,0.106,0.635,0.784,1.203,0.861,-0.126,-0.539,-0.107,-0.38,-0.078,-0.093,0.099,-0.601,-0.261,0.233,-0.066,0.222,0.87,1.43,1.366,-0.107,0.951,1.226,-0.05,0.903,2.181,-1.072,-0.03,-1.827,2.295,-0.767,0.361,1.516,-0.307,-1.011,-0.181,-1.735,-1.018,-0.181,-0.539,1.284,-1.142,-1.038,-2.438,-0.068,0.856,-0.642,-0.002,-0.189,0.548,-0.131,0.009,0.888,0.506,0.872,-1.384,0.936,-0.039,-0.348,-0.11,0.491,-0.871,2.153,-1.516,-0.657,1.322,1.815,1.174,1.409,-0.21,-0.24,0.522,0.748,1.44,2.149,0.98,-0.158],"I":[0.13,-0.801,0.414,-1.397,-2.172,-0.475,0.674,0.135,-0.989,0.563,-0.501,-0.39,0.813,0.795,0.757,-0.116,0.019,0.437,0.054,-0.625,-1.651,0.341,0.848,0.037,-1.665,0.026,-0.954,-0.589,-1.337,-1.908,0.685,0.995,-0.325,0.369,-0.602,-1.938,-0.159,-0.805,0.238,-1.107,-0.601,0.235,-0.165,-0.022,-0.349,-0.065,-0.727,0.6,-0.461,-0.766,-0.941,0.314,0.098,-0.09,1.742,0.989,-1.158,-0.255,-1.437,-2.257,0.381,0.702,0.154,-0.141,-0.481,-0.773,0.03,-0.031,-0.328,0.42,-0.168,-0.16,-0.045,-0.146,0.04,0.075,0.4,0.607,-1.0,-0.106,0.168,0.237,0.137,1.863,-0.525,0.184,-0.509,-1.446,-1.331,1.595,1.881,0.324,1.38,-0.768,0.953,0.681,0.661,1.038,0.404,1.004,0.361,-2.199,0.002,0.756,-0.667,-0.977,0.092,0.196,-0.012,1.0,-0.314,-1.092,1.742,0.745,-1.405,-0.953,-0.163,-0.891,3.605,0.53,-1.83,1.375,-0.162,-0.099,-0.45,0.897,0.293,0.13,0.547,0.086,0.07,-0.599],"th":[1.161,-1.723,-1.395,0.227,-0.45,0.909,-0.839,-0.483,-0.337,-2.714,2.922,1.173],"tau":[1.359,2.202,4.465,10.907,1.591,5.42,4.948,4.992,7.161,4.503,6.243,6.883]},{"coreN":8,"nL":1,"sym":true,"len":[9,5,6,6,5,5],"ang0":5.529965939610739,"segLen":3.324909023772985,"dphi":5.679418615471337,"waveK":0.1976849549124294,"bendGain":0.6951685818341617,"hueC":0.6761450183324245,"hueL":0.12419858061995037,"alpha":0.9733813390219961,"repro":6.938208899913425,"m":7,"W":[0.261,-0.877,-0.915,2.454,1.419,0.69,-0.011,0.008,-0.667,-1.066,0.078,-0.35,-0.064,-0.137,0.058,0.285,0.316,1.416,0.183,1.898,0.278,-1.077,-0.039,1.032,0.07,1.157,0.218,-1.214,0.42,-1.652,0.128,-0.859,-0.4,1.177,-0.619,-0.017,0.879,-1.031,1.668,0.51,-0.671,-0.074,0.13,-0.366,-0.402,-0.367,1.026,-0.514,-1.791,1.91,-0.839,0.908,0.818,1.307,0.149,1.118,0.783,0.405,-0.03,0.991,1.506,-0.235,0.333,1.367,0.468,-1.006,0.05,0.106,0.635,0.877,1.203,0.435,0.062,-0.104,-0.109,0.009,0.123,0.094,-0.202,-0.093,0.146,0.744,0.172,-0.142,0.836,1.43,1.366,-0.393,0.63,1.381,-0.24,0.641,2.388,-1.391,0.335,-1.827,1.59,-1.276,0.024,1.516,0.344,-1.011,-0.025,-0.963,-1.75,-0.018,0.523,1.223,-1.776,-0.968,-2.438,-0.068,1.206,-0.744,-0.006,0.325,0.836,-0.568,0.537,1.657,0.506,0.575,-1.035,1.521,-0.039,-0.568,0.143,-0.065,-0.95,2.153,-1.516,-0.951,1.322,2.02,0.646,1.473,-0.21,-0.24,-0.376,0.374,1.334,2.213,0.331,-0.154],"I":[-0.353,-0.438,0.414,-1.206,-1.2,-0.166,0.674,0.139,-0.718,0.707,-0.421,-0.39,0.813,0.459,0.344,0.376,0.866,0.136,-1.556,-0.306,-1.323,0.341,1.417,-0.087,-0.631,-0.168,0.552,-1.64,-0.773,-1.765,0.685,0.295,0.356,0.31,-0.466,-0.63,-0.159,-1.048,0.238,-0.049,-1.106,0.709,-0.324,-0.022,-0.349,-0.156,-0.165,0.683,0.429,-0.766,-0.985,-0.866,0.098,0.738,2.152,0.891,-0.916,-0.255,-0.781,-1.665,0.381,0.283,0.073,-0.57,0.255,-0.307,-0.006,0.045,0.155,-0.227,0.238,0.262,-0.096,-0.057,0.065,0.134,0.59,0.637,-0.113,-0.285,0.168,-0.13,0.137,1.364,0.091,0.184,-0.509,-1.298,-1.749,2.719,1.881,-0.017,0.587,-0.554,0.953,0.749,-0.034,1.094,0.365,0.937,0.361,-1.994,-0.217,1.023,-0.147,-0.462,0.114,0.366,0.287,0.649,0.404,-0.053,1.742,0.213,-0.673,-1.714,-0.69,-0.137,2.311,-0.414,-2.364,1.592,-0.317,-0.033,-0.426,1.937,0.612,0.13,0.457,0.143,0.644,-0.658],"th":[1.738,-1.723,-1.395,-0.205,-0.45,1.194,-0.529,-0.817,0.078,-2.377,2.922,0.869],"tau":[1.56,5.405,4.785,7.797,1.867,5.42,3.288,4.684,6.402,6.697,5.222,9.055]},{"coreN":4,"nL":0,"sym":true,"len":[8,9,8,2,7,4],"ang0":5.137977376681759,"segLen":3.802531965421748,"dphi":5.8362680567455,"waveK":0.13911964329466192,"bendGain":0.6836075902240262,"hueC":0.6033689592332507,"hueL":0.24764356764476858,"alpha":1,"repro":6.871016440143901,"m":6,"W":[0.261,-1.314,-1.166,1.956,1.98,0.69,-0.211,0.019,-0.59,-0.914,0.047,-0.51,-0.049,-0.137,0.302,0.039,0.33,2.207,0.539,2.063,0.111,-1.077,-0.475,1.339,-0.265,1.124,0.218,-1.28,0.42,-1.388,0.246,-1.135,-0.2,1.255,0.521,0.127,1.517,-1.031,0.675,0.615,0.27,0.116,-0.064,-1.325,0.503,-0.367,0.92,-0.514,-1.891,2.404,-0.184,1.184,1.47,0.235,0.644,1.273,0.783,0.082,0.575,0.991,0.879,-0.135,0.666,1.367,0.619,-0.923,0.062,0.106,0.635,0.784,1.203,0.861,-0.126,-0.539,0.359,-0.38,-0.078,-0.093,0.01,-0.601,-0.261,0.233,-0.051,0.222,0.87,1.43,1.366,-0.107,0.951,1.576,-0.05,0.903,2.197,-1.072,-0.03,-1.827,2.295,-0.767,0.361,1.516,-0.307,-1.011,-0.181,-1.735,-1.018,-0.181,-0.774,1.223,-1.738,-0.863,-2.438,-0.068,0.856,-0.642,-0.002,0.139,0.548,-0.131,0.009,0.888,0.506,0.857,-1.384,0.936,0.914,-0.348,-0.11,0.491,-0.511,2.153,-1.516,-0.295,1.24,1.815,1.174,1.473,-0.047,-0.24,0.522,0.748,1.44,2.149,0.98,0.221],"I":[0.175,-0.801,0.414,-1.702,-2.172,-0.475,0.674,-0.313,-0.989,0.316,-1.106,-0.39,0.32,0.795,0.757,-0.59,0.019,0.437,-0.836,-0.625,-1.623,0.341,0.848,-0.278,-1.665,0.026,-0.524,-0.589,-1.337,-1.908,0.685,0.995,-1.021,0.369,-0.753,-1.938,-0.159,-0.805,0.238,-1.107,0.077,0.235,-0.025,-0.022,-0.349,-0.065,-0.807,0.6,-0.461,-0.766,-0.941,-0.866,0.098,-0.09,1.742,1.636,-1.158,-0.255,-1.692,-2.257,0.381,0.702,0.154,0.119,-0.481,-0.427,0.03,-0.909,-0.328,0.225,-0.168,-0.16,-0.251,-0.146,0.04,-0.63,-0.213,0.607,-1.0,0.021,0.168,0.237,0.137,1.863,-1.014,0.184,-0.509,-0.933,-1.331,1.595,1.881,0.324,1.38,-0.768,0.953,-0.016,0.661,1.038,0.404,1.004,0.361,-2.199,-0.217,0.756,-0.667,-0.674,-0.239,0.196,-0.012,1.0,-0.314,-1.092,1.742,1.082,-1.472,-0.953,-0.163,-0.845,3.605,0.53,-1.719,2.417,0.23,-0.099,-0.569,0.793,-0.817,0.13,0.623,0.086,0.07,-0.599],"th":[1.325,-1.723,-1.395,-0.143,-0.45,0.909,-0.839,-0.483,0.109,-2.714,2.922,0.779],"tau":[1.359,2.202,4.465,10.907,1.591,5.42,4.703,4.992,7.161,4.337,6.243,6.883]},{"coreN":4,"nL":1,"sym":true,"len":[8,8,9,3,6,4],"ang0":5.053258657705185,"segLen":3.74983129154315,"dphi":5.6059455018375655,"waveK":0.16934765218868716,"bendGain":0.7183676004396196,"hueC":0.5954257395820801,"hueL":0.2430768354422317,"alpha":1,"repro":7.205657439418371,"m":6,"W":[0.261,-1.314,-1.166,1.956,1.98,0.69,0.084,0.019,-0.59,-0.914,0.047,-0.51,-0.049,-0.137,0.425,0.039,-0.272,2.207,0.539,2.063,0.111,-1.077,-0.475,1.816,0.018,1.124,0.218,-1.28,0.589,-1.388,0.246,-1.135,-0.2,1.255,0.521,0.127,0.766,-1.031,0.675,0.615,0.27,0.116,-0.064,-1.325,0.298,-0.586,0.92,-0.514,-1.515,2.114,-0.184,1.184,1.47,0.235,0.644,1.273,0.783,0.082,0.575,0.991,0.879,-0.135,0.62,1.367,0.619,-0.923,0.062,0.106,0.635,0.784,1.203,0.861,-0.126,-0.539,-0.107,-0.38,-0.078,-0.093,0.01,-0.601,-0.261,0.233,-0.066,0.222,0.87,1.43,1.366,-0.107,0.951,1.576,-0.05,0.903,2.181,-1.072,-0.03,-1.827,2.295,-0.767,0.361,1.516,-0.307,-1.011,-0.181,-1.735,-1.018,-0.181,-0.539,1.284,-1.142,-0.863,-2.438,-0.068,0.856,-0.642,-0.002,0.139,0.548,-0.131,0.009,0.888,0.506,0.857,-1.384,0.936,-0.039,-0.348,-0.11,0.491,-0.871,2.153,-1.516,-0.657,1.322,1.815,1.174,1.409,-0.21,-0.24,0.522,0.748,1.44,2.149,0.98,0.221],"I":[0.175,-0.801,0.414,-1.397,-2.172,-0.475,0.674,0.135,-0.989,0.316,-0.501,-0.39,0.813,0.795,0.757,-0.116,0.019,0.437,0.054,-0.625,-1.651,0.341,0.848,-0.278,-1.665,0.026,-0.524,-0.589,-1.337,-1.908,0.685,0.995,-0.325,0.369,-0.602,-1.938,-0.159,-0.805,0.238,-1.107,-0.601,0.235,-0.324,-0.022,-0.349,-0.065,-0.727,0.6,-0.461,-0.766,-0.941,-0.866,0.098,-0.09,1.742,0.989,-1.158,-0.255,-1.437,-2.257,0.381,0.702,0.154,0.119,-0.481,-0.427,0.03,-0.031,-0.328,0.42,-0.168,-0.16,-0.045,-0.146,0.04,0.075,-0.213,0.607,-1.0,-0.106,0.168,0.237,0.137,1.863,-0.525,0.184,-0.509,-1.446,-1.331,1.595,1.881,0.324,1.38,-0.768,0.953,0.681,0.661,1.038,0.404,1.004,0.361,-2.199,-0.217,0.756,-0.667,-0.977,0.092,0.196,-0.012,1.0,-0.314,-1.092,1.742,0.745,-1.405,-0.953,-0.163,-0.891,3.605,0.53,-1.83,1.375,-0.162,-0.099,-0.45,0.793,0.293,0.13,0.547,0.086,0.07,-0.599],"th":[1.161,-1.723,-1.395,0.227,-0.45,0.909,-0.839,-0.483,0.109,-2.714,2.922,1.173],"tau":[1.359,2.202,4.465,10.907,1.591,5.42,4.703,4.992,7.161,4.503,6.243,6.883]},{"coreN":4,"nL":1,"sym":true,"len":[8,8,9,2,6,4],"ang0":5.127335305993062,"segLen":3.7734894487975335,"dphi":5.709627971017595,"waveK":0,"bendGain":0.6491541695923595,"hueC":0.5795805027999805,"hueL":0.2262505527626546,"alpha":1,"repro":6.219092287807024,"m":6,"W":[0.261,-1.314,-1.166,1.956,1.98,0.69,0.084,0.019,-0.59,-0.914,0.047,-0.51,-0.049,-0.137,0.302,0.039,-0.272,2.207,0.539,2.063,0.111,-1.077,-0.475,1.339,-0.265,1.124,0.218,-1.28,0.42,-1.388,0.246,-1.135,-0.2,1.255,0.521,0.127,1.517,-1.031,0.675,0.615,0.27,0.116,-0.064,-1.325,0.503,-0.367,0.92,-0.514,-1.891,2.404,-0.184,1.184,1.47,0.235,0.644,1.273,0.783,0.082,0.575,0.991,0.879,-0.135,0.62,1.367,0.619,-0.923,0.062,0.106,0.635,0.784,1.203,0.861,-0.126,-0.539,0.359,-0.38,-0.078,-0.093,0.01,-0.601,-0.261,0.233,-0.051,0.222,0.87,1.43,1.366,-0.107,0.951,1.576,-0.05,0.903,2.197,-1.072,-0.03,-1.827,2.295,-0.767,0.361,1.516,-0.307,-1.011,-0.181,-1.735,-1.018,-0.181,-0.357,1.223,-1.738,-0.863,-2.438,-0.068,0.856,-0.642,-0.002,0.139,0.548,-0.131,0.009,0.888,0.506,0.857,-1.384,0.936,-0.039,-0.348,-0.11,0.491,-0.511,2.153,-1.516,-0.295,1.322,1.815,1.174,1.473,-0.21,-0.24,0.522,0.748,1.44,2.149,0.98,0.221],"I":[0.175,-0.801,0.414,-1.397,-2.172,-0.475,0.674,-0.313,-0.989,0.316,-0.501,-0.39,0.32,0.795,0.757,-0.59,0.019,0.437,-0.836,-0.625,-1.623,0.341,0.848,-0.278,-1.665,0.026,-0.524,-0.589,-1.337,-1.908,0.685,0.995,-1.021,0.369,-0.602,-1.938,-0.159,-0.805,0.238,-1.107,-0.601,0.235,-0.324,-0.022,-0.349,-0.065,-0.807,0.6,-0.461,-0.766,-0.941,-0.866,0.098,-0.09,1.742,1.132,-1.158,-0.255,-1.437,-2.257,0.381,0.702,0.154,0.119,-0.481,-0.427,0.03,-0.031,-0.328,0.225,-0.168,-0.16,-0.251,-0.146,0.04,0.075,-0.213,0.607,-1.0,-0.106,0.168,0.237,0.137,1.863,-1.014,0.184,-0.509,-0.933,-1.331,1.595,1.881,0.324,1.38,-0.768,0.953,-0.016,0.661,1.038,0.404,1.004,0.361,-2.199,-0.217,0.756,-0.667,-0.977,-0.239,0.196,-0.012,1.0,-0.314,-1.092,1.742,1.082,-1.472,-0.953,-0.163,-0.845,3.605,0.53,-1.719,2.417,-0.162,-0.099,-0.45,0.793,-0.817,0.13,0.623,0.086,0.07,-0.599],"th":[1.325,-1.723,-1.395,-0.143,-0.45,0.909,-0.839,-0.483,0.109,-2.714,2.922,0.779],"tau":[1.359,2.202,4.465,10.907,1.591,5.42,4.703,4.992,7.161,4.337,6.243,6.883]},{"coreN":6,"nL":1,"sym":true,"len":[6,7,6,6,8,4],"ang0":5.647197300494902,"segLen":3.8966509644144485,"dphi":6.014546301225492,"waveK":0.32977220803493623,"bendGain":0.9876921651495425,"hueC":0.7330040662714978,"hueL":0.11969065876892859,"alpha":1,"repro":7.706958030043577,"m":6,"W":[0.261,-0.877,-0.984,2.501,1.011,1.353,0.082,0.528,-0.72,-1.066,0.047,0.234,-0.049,-0.137,0.51,0.431,0.275,1.416,-0.313,1.898,0.278,-1.077,0.25,1.101,-0.585,1.76,0.341,-0.772,0.42,-0.607,-0.32,-0.491,-0.65,1.177,-0.619,0.121,0.759,-1.031,1.623,0.103,-0.087,0.116,1.205,-1.325,-0.113,-0.566,0.249,-0.792,-1.66,1.91,-0.007,1.437,0.973,0.268,0.186,1.118,1.232,0.24,0.506,0.991,0.475,-0.135,0.62,0.992,0.3,-1.521,0.154,0.106,0.097,0.784,1.203,0.861,0.662,1.779,1.561,-0.237,0.407,-0.172,1.134,-0.174,-0.42,1.563,0.518,-0.91,0.87,1.43,1.876,-0.925,1.04,1.7,0.05,1.056,2.181,-0.347,0.313,-1.827,1.59,-1.01,0.242,1.516,0.502,-1.58,1.551,-0.963,-1.75,0.636,-0.066,1.901,-1.565,-0.968,-2.438,-0.323,1.94,-0.744,1.504,0.36,0.161,-0.821,0.376,1.68,0.506,0.575,-1.035,1.521,-0.204,-0.692,-0.325,-0.065,-0.848,2.153,-1.516,-0.354,1.137,2.02,1.131,1.473,-0.21,-0.493,0.044,-0.227,1.334,2.149,0.406,-0.154],"I":[0.956,-0.801,0.414,-1.548,-0.728,-0.686,0.674,0.731,-1.185,1.058,-0.421,-0.39,0.588,0.099,0.499,-0.394,0.312,0.136,-1.469,-0.869,-0.97,0.341,1.417,-0.056,-1.243,0.026,0.177,-0.88,-0.862,-1.765,0.685,-0.33,-0.368,-0.061,-0.368,-0.784,-1.07,-1.048,0.238,-0.33,-0.601,0.003,-0.324,1.258,-0.349,-0.156,0.002,0.683,1.037,-0.766,-0.941,-0.866,0.407,0.738,1.742,0.989,-1.849,-0.678,-1.442,-1.449,0.381,0.702,0.073,0.119,0.512,-0.427,-0.585,0.976,0.932,-1.897,1.402,-0.658,-0.74,0.084,-0.178,-1.049,0.277,0.575,-0.351,-0.725,0.168,0.237,0.28,1.364,-0.271,0.184,-1.382,-0.473,-1.838,1.595,1.881,0.132,-0.203,-0.231,1.248,0.831,0.397,0.904,0.404,1.004,0.361,-2.214,-0.217,1.559,0.193,-1.848,0.114,0.196,0.116,1.0,-0.314,-0.053,1.742,0.213,-0.76,-1.047,-0.163,-0.137,2.314,-0.137,-1.83,-0.063,0.381,-0.792,-0.426,0.557,0.293,0.448,0.653,0.921,-0.006,-0.599],"th":[1.427,-1.723,-1.178,0.053,-0.45,0.909,-0.73,-0.483,0.021,-2.331,2.922,0.273],"tau":[1.993,4.625,4.785,9.858,1.867,4.583,3.288,4.31,6.402,6.697,5.222,6.883]},{"coreN":6,"nL":1,"sym":true,"len":[8,7,9,3,6,5],"ang0":5.240313654655113,"segLen":3.912245772374667,"dphi":5.8592750451329625,"waveK":0.20605683400046437,"bendGain":0.6743608261349261,"hueC":0.6045678259446803,"hueL":0.2706137102170241,"alpha":1,"repro":7.023052897393802,"m":6,"W":[0.261,-1.314,-1.166,1.956,1.98,0.265,0.084,0.394,-0.59,-1.164,-0.33,-0.51,0.016,-0.137,0.801,0.039,-0.223,1.416,0.664,2.063,-0.186,-1.077,-0.475,1.816,-0.265,1.227,0.218,-1.214,0.42,-1.303,0.246,-1.135,-0.082,1.587,0.07,0.31,0.92,-1.031,1.243,0.615,0.27,-0.064,-0.064,-1.325,0.907,-0.367,0.92,-0.514,-1.877,2.172,-0.184,1.184,1.47,0.235,0.25,1.339,0.783,0.082,0.575,0.991,0.879,-0.135,0.62,1.367,0.546,-0.675,0.062,0.106,0.635,0.784,1.203,0.861,0.234,-0.539,-0.107,-0.003,-0.078,-0.093,0.01,-0.214,-0.804,0.233,-0.051,0.222,0.999,1.43,1.366,-0.107,0.797,1.576,0.163,0.844,2.181,-1.731,-0.03,-1.827,2.295,-0.51,0.278,1.516,-0.307,-1.011,-0.181,-1.796,-1.018,-0.181,-0.852,1.223,-1.738,-0.863,-2.438,-0.068,0.856,-1.13,-0.002,0.36,0.548,-0.131,0.222,0.966,0.506,0.857,-0.49,0.936,-0.039,-0.348,-0.11,0.491,-0.511,2.153,-1.516,-0.657,1.322,1.815,1.174,1.473,-0.21,-0.24,0.522,1.002,1.44,2.149,1.188,-0.154],"I":[0.175,-0.801,0.414,-1.614,-1.2,-0.475,-0.196,-0.024,-1.161,0.316,-0.501,0.051,0.813,1.252,0.57,0.376,0.019,0.136,-0.237,-0.625,-1.623,0.341,0.848,-0.638,-1.665,0.026,-0.139,-0.589,-1.337,-1.908,0.685,0.995,-0.325,0.369,-0.368,-1.938,0.059,-1.301,0.238,-1.027,-0.601,0.235,-0.324,-0.022,-0.349,0.071,-0.476,0.893,-0.946,-0.766,-0.941,-0.866,-0.052,0.485,1.742,0.989,-1.158,-0.255,-1.082,-1.449,0.381,0.702,0.154,-0.681,-0.276,-0.427,0.03,-0.031,-0.328,0.225,-0.168,-0.16,-0.045,-0.02,-0.415,0.222,-0.213,-0.216,-1.0,-0.106,0.168,0.237,0.137,1.863,-1.014,0.184,-0.509,-1.446,-1.027,1.327,2.614,1.269,1.38,-0.41,0.953,0.681,0.661,1.038,0.404,1.004,0.361,-2.199,-0.217,0.756,-0.765,-0.988,-0.239,0.196,-0.012,1.0,-0.314,-1.092,1.742,0.745,-0.76,-0.953,-0.163,-0.628,3.557,0.399,-1.83,1.375,-0.162,-0.099,-0.45,0.675,0.293,0.13,1.045,0.086,0.07,-0.599],"th":[0.605,-1.723,-1.395,0.227,0.176,0.909,-0.839,-0.483,0.109,-2.714,2.922,0.779],"tau":[1.359,2.532,4.465,10.907,1.867,5.42,4.703,4.992,7.161,4.337,6.243,6.883]},{"coreN":6,"nL":1,"sym":true,"len":[7,6,6,6,8,4],"ang0":5.4009037967606295,"segLen":3.9319837526944243,"dphi":5.899785557437262,"waveK":0.5054351349540788,"bendGain":1,"hueC":0.7432343656695826,"hueL":0.1755205607694259,"alpha":1,"repro":7.295774865134254,"m":7,"W":[0.261,-0.877,-0.984,2.501,1.011,1.353,0.084,0.528,-0.72,-1.066,0.047,0.234,-0.049,-0.137,0.51,0.431,-0.126,1.416,-0.136,1.898,0.278,-1.077,0.25,1.101,-0.585,1.76,0.341,-0.772,0.42,-1.388,-0.172,-0.491,-0.65,1.177,-0.619,0.121,0.759,-1.031,1.623,0.103,-0.087,0.116,-0.014,-1.325,-0.113,-0.566,0.249,-0.792,-1.66,1.91,-0.007,1.437,0.973,0.268,-0.034,1.118,1.232,0.24,0.506,0.991,0.879,-0.135,0.62,0.992,0.3,-1.521,-0.268,0.106,0.097,0.612,1.203,0.861,-0.153,-0.04,-0.034,0.011,0.03,-0.142,-0.005,-0.145,-0.106,0.377,-0.068,0.051,0.87,1.43,1.366,-0.925,1.04,1.7,-0.103,1.056,1.989,-0.347,0.313,-1.827,1.59,-1.01,0.242,1.516,0.502,-1.58,0.339,-0.963,-1.75,0.636,-0.066,1.901,-1.565,-0.968,-2.438,0.122,1.94,-0.744,0.144,0.36,0.161,-0.821,0.376,1.68,0.506,0.575,-1.035,1.521,-0.039,-0.692,-0.079,-0.065,-0.248,2.153,-1.516,-0.354,1.137,2.02,1.131,1.473,-0.21,-0.493,0.18,-0.227,1.334,2.149,0.406,-0.154],"I":[0.956,-0.922,0.414,-1.206,-0.782,-0.686,-0.27,0.731,-0.563,1.058,-0.421,-0.39,0.588,0.099,0.499,-0.394,0.312,0.215,-1.469,-0.869,-0.97,0.341,1.417,-0.056,-1.149,0.026,0.177,-0.88,-0.862,-1.765,0.685,0.078,-0.368,-0.061,-0.368,-0.784,-1.07,-1.048,0.238,-0.33,-0.601,0.003,-0.718,1.258,-0.349,-0.156,0.002,-0.06,1.037,-0.766,-0.941,-0.866,0.407,0.738,1.742,0.989,-1.849,-0.678,-0.908,-1.449,0.381,0.702,0.073,0.119,0.512,-0.427,0.018,-0.046,0.14,-0.062,0.341,-0.263,-0.055,-0.09,0.286,-0.014,0.046,0.575,-0.351,-0.725,0.168,0.237,0.28,1.364,-0.271,0.184,-1.382,-0.473,-1.838,1.595,1.881,0.132,-0.203,-0.459,1.248,0.831,0.118,0.988,0.404,1.004,0.361,-2.214,-0.217,1.559,0.193,-1.848,0.114,0.196,0.116,1.0,-0.314,-0.053,1.742,0.213,-0.76,-1.047,-0.163,-0.137,2.314,-0.137,-1.83,-0.063,0.381,-0.792,-0.426,0.557,0.293,0.448,0.653,0.921,-0.006,-0.599],"th":[1.427,-1.723,-1.178,0.053,-0.45,0.909,-0.73,-0.483,0.021,-2.377,3.18,0.273],"tau":[1.993,4.625,4.785,9.858,1.867,4.583,3.288,4.31,6.402,6.697,5.222,6.883]},{"coreN":6,"nL":1,"sym":true,"len":[6,6,6,6,8,4],"ang0":5.547878070366037,"segLen":3.8664254721789386,"dphi":5.979623870542568,"waveK":0.3383903181399244,"bendGain":1,"hueC":0.6742921287318964,"hueL":0.1263494910967613,"alpha":0.9998902138723369,"repro":8.095195518568458,"m":6,"W":[0.261,-0.732,-0.984,2.501,1.011,1.353,0.082,0.528,-0.72,-1.066,0.047,0.234,-0.049,-0.137,0.51,0.431,-0.223,1.416,-0.313,1.898,0.278,-1.077,0.25,1.101,-0.585,1.76,0.341,-0.772,0.42,-1.388,-0.32,-0.491,-0.65,1.177,-0.591,0.915,0.759,-1.031,1.623,0.103,-0.087,0.116,1.0,-1.325,-0.113,-0.566,0.249,-0.792,-1.66,1.91,-0.007,1.437,0.973,0.268,0.186,1.118,1.232,0.24,0.506,0.991,0.879,-0.135,0.62,0.992,0.3,-1.521,0.154,0.106,0.097,0.784,1.203,0.861,0.662,1.779,1.561,-0.237,-0.268,-0.172,1.102,-0.174,-0.42,1.563,0.518,-0.91,0.712,1.43,1.366,-0.925,1.04,1.7,0.05,1.056,2.181,-0.347,0.313,-1.827,1.59,-1.01,0.242,1.516,0.502,-1.58,1.551,-1.681,-1.75,0.636,-0.066,1.901,-1.565,-0.968,-2.438,-0.323,1.94,-0.744,1.504,0.36,0.161,-0.821,0.376,1.68,0.506,0.575,-1.035,1.521,-0.039,-0.692,-0.325,-0.065,-0.248,2.153,-1.516,-0.354,1.137,2.301,1.131,0.852,-0.21,-0.493,0.044,-0.227,1.334,2.254,0.406,-0.154],"I":[0.956,-0.801,0.414,-1.206,-0.728,-0.817,0.674,0.731,-0.5,1.058,-0.421,-0.39,0.718,0.236,0.4,-0.394,0.312,0.136,-1.469,-0.869,-0.97,0.341,1.417,-0.056,-1.243,0.026,-0.479,-0.88,-0.862,-1.765,0.685,0.078,-0.368,-0.061,-0.368,-0.784,-1.07,-1.048,0.238,-0.33,-0.601,0.06,-0.284,1.258,-0.349,-0.156,0.002,0.683,1.037,-0.766,-0.941,-0.866,0.407,0.738,1.742,0.989,-1.849,-0.678,-1.082,-1.449,0.381,1.16,0.073,0.119,0.512,-0.427,-0.585,0.976,0.932,-1.897,1.402,-0.658,-0.74,0.084,-0.178,-0.472,0.277,0.575,-0.351,-0.725,0.285,0.237,0.28,1.364,-0.271,0.184,-1.382,-0.473,-1.838,1.595,1.881,0.132,-0.203,-0.231,1.311,0.831,0.397,0.904,0.404,1.004,0.587,-2.214,-0.217,1.559,0.193,-2.231,0.114,0.196,0.116,1.0,-0.314,-0.053,1.742,0.213,-0.76,-1.047,-0.163,-0.137,2.314,-0.137,-1.83,-0.063,0.381,-0.792,-0.426,0.557,0.293,0.448,0.653,0.921,-0.006,-0.599],"th":[1.427,-1.723,-1.178,-0.154,-0.45,0.669,-0.73,-0.483,0.021,-2.377,2.922,0.273],"tau":[1.993,4.625,4.785,9.858,1.867,4.583,3.288,4.31,6.402,6.697,5.222,6.883]},{"coreN":4,"nL":2,"sym":false,"len":[5,9,3,5,6,4],"ang0":1.713840963695826,"segLen":4.811611064305125,"dphi":5.32499244706842,"waveK":0.9790815791936333,"bendGain":0.618619233384557,"hueC":0.523778926453327,"hueL":0.41214179354285196,"alpha":0.9164461347761641,"repro":3.9501234810764965,"m":6,"W":[0.129,-1.779,2.811,1.458,-0.511,0.039,-0.615,0.347,0.39,0.299,-1.185,-0.788,1.451,0.499,0.954,0.384,-0.68,-1.247,-1.326,-0.907,1.204,1.152,1.493,1.458,-0.71,-0.306,0.79,-0.348,0.048,-1.011,0.73,0.258,-0.442,-0.767,-0.053,-1.207,-0.838,0.23,3.127,-1.704,1.393,1.911,-2.058,2.156,0.75,0.489,0.204,-0.851,0.225,-0.156,1.229,-0.359,-0.721,-0.665,1.39,-0.532,0.146,-1.291,-0.866,0.082,-0.048,-1.669,0.229,-0.5,-2.232,-1.28,0.394,1.041,-0.249,0.959,-1.009,-0.676,-0.253,-1.919,1.732,0.785,0.232,1.185,-0.416,1.859,-0.855,1.298,0.493,-0.755,-0.214,-0.139,-0.798,2.557,1.154,1.678,1.659,-2.687,-0.416,-0.67,-0.368,-0.343,-0.591,0.619,0.563,0.332,-1.67,-1.23,1.857,-0.782,1.718,-1.575,-0.039,1.097,0.363,1.418,1.253,0.351,2.151,0.772,1.198,-0.138,-1.113,0.649,-0.564,1.079,-1.218,-0.346,0.536,-0.269,-1.766,0.896,2.21,-0.715,-1.331,0.503,-0.93,0.173,-0.194,-1.849,-0.918,-1.222,-1.83,-1.446,0.479,-0.414,0.126,3.099,-1.102,-0.765],"I":[-1.744,-1.21,0.147,1.956,1.086,0.664,-1.952,0.361,-1.149,-0.986,-0.119,-0.369,0.719,-0.831,-1.791,0.705,-1.057,1.439,0.759,-0.475,0.675,-0.794,1.785,0.482,-1.027,-1.381,1.475,-0.581,-1.171,-0.466,1.058,0.408,-2.799,-0.543,-1.463,-0.673,-2.077,-2.191,-2.388,1.312,0.34,0.441,-1.188,-0.102,-0.175,0.07,0.341,0.196,-0.761,-0.355,0.487,0.627,0.27,0.542,0.429,-0.76,0.984,-2.013,0.046,-0.889,-1.021,2.913,-1.29,0.378,-0.231,2.364,1.184,-0.309,-0.502,-1.883,-0.52,-0.662,0.635,1.451,0.039,0.247,0.902,-0.827,0.66,-0.756,-0.754,-1.03,-0.534,-0.825,0.871,0.536,-1.319,1.045,1.592,-0.34,0.921,-0.99,-0.944,-0.553,-0.546,0.353,0.111,0.226,-0.499,0.101,-1.519,0.4,0.513,0.679,1.051,-0.619,-0.856,2.182,0.178,-1.233,1.661,1.254,-1.013,-1.539,1.253,-0.507,-0.192,-1.91,-1.893,1.12,1.333,-1.833,0.491,-0.539,0.711,-1.028,-0.203,1.275,-0.624,-0.942,-0.528,0.881],"th":[3.205,-0.805,0.592,-0.304,-1.166,1.165,0.397,1.607,-0.851,-1.284,0.695,1.993],"tau":[1.386,7.03,12,1.489,4.216,2.58,7.528,2.271,3.939,2.104,7.891,5.565]},{"coreN":6,"nL":2,"sym":false,"len":[2,9,3,6,5,5],"ang0":1.0188743665932778,"segLen":4.679926409391595,"dphi":4.835474198281936,"waveK":0.9346558626514826,"bendGain":0.2643536053532558,"hueC":0.5169286401227178,"hueL":0.3901369466943476,"alpha":0.6517761730620835,"repro":3.705585590498118,"m":6,"W":[-0.065,-1.779,2.743,1.458,0.216,0.039,-0.648,0.689,0.39,0.299,-1.136,-0.547,1.451,0.283,0.954,0.577,0.341,-1.247,-1.126,-0.907,1.204,1.347,1.493,1.133,-1.345,-0.306,0.79,-0.348,0.036,-1.011,0.73,-0.388,-0.442,-0.767,0.484,-1.766,-0.838,0.23,3.869,-1.704,1.393,1.911,-2.058,2.156,0.674,0.489,0.204,-0.851,0.225,-0.156,0.327,0.019,-0.864,-0.737,1.177,-0.645,0.146,-1.291,-1.136,0.082,-0.236,-1.669,-0.084,-0.779,-2.232,-1.28,0.394,0.327,-0.249,0.019,-1.009,-0.676,-0.92,-1.787,1.732,0.144,0.714,0.694,-0.416,1.859,-0.557,1.298,-0.178,-0.755,-0.1,-0.139,-1.164,2.557,1.529,1.346,1.659,-2.687,-0.416,-0.723,-0.112,-0.343,-0.591,0.619,0.548,0.332,-1.67,-1.23,1.509,0.276,1.718,-1.575,-0.039,1.22,0.363,1.418,1.253,0.351,2.151,0.772,1.595,-0.692,-0.986,0.806,-0.911,1.079,-1.677,-0.346,-0.125,-0.282,-1.95,0.448,2.21,-0.282,-1.53,0.503,-0.93,0.173,-0.194,-1.849,-0.872,-1.108,-1.152,-1.115,1.136,-0.339,0.126,2.349,-1.102,-0.744],"I":[-1.744,-1.21,0.147,1.88,1.086,0.095,-1.952,0.361,-1.149,-0.98,-0.119,-0.645,0.719,-0.831,-1.791,0.705,-1.057,1.781,1.174,-0.475,0.675,-0.794,1.785,0.074,-1.027,-0.843,1.475,-0.581,-1.171,-0.282,1.058,0.408,-2.799,-0.543,-1.463,-0.673,-1.946,-2.191,-2.388,1.312,0.272,0.441,-1.216,-0.102,0.049,0.07,0.713,0.196,-0.894,-0.355,0.487,0.316,0.27,0.542,0.429,-0.76,0.984,-1.804,-0.073,-0.889,-1.021,2.296,-1.29,0.378,-0.231,2.287,1.184,-0.309,-0.502,-1.883,-0.52,-0.662,0.635,1.079,0.039,0.247,1.088,-0.827,0.66,-0.756,-0.754,-1.033,-0.534,-0.984,0.112,0.227,-1.319,0.145,1.592,-0.117,0.921,-0.99,-0.863,-0.798,-0.546,0.353,0.111,0.226,-0.499,0.101,-1.669,0.109,0.289,0.679,1.051,-0.33,-0.856,1.63,0.178,-0.77,1.661,0.039,-1.013,-1.539,1.867,-0.507,-0.192,-1.91,-1.893,0.479,0.602,-1.833,0.831,-0.539,0.41,-1.028,-0.203,1.101,-0.179,-0.942,-0.19,0.881],"th":[3.188,-0.805,0.592,-0.283,-1.166,1.165,0.397,1.607,-0.851,-1.284,0.41,2.037],"tau":[1.609,7.03,12,1.489,4.216,2.58,5.559,2.514,3.939,2.104,7.891,5.487]},{"coreN":4,"nL":2,"sym":false,"len":[2,9,3,6,6,6],"ang0":1.302885320909844,"segLen":4.96115645007137,"dphi":4.915690927928219,"waveK":1.0089093069095016,"bendGain":0.31942610631388607,"hueC":0.5084385443610677,"hueL":0.37709416547157826,"alpha":0.6079917118751509,"repro":3.8477664786671317,"m":6,"W":[-0.065,-1.779,2.743,1.458,-0.511,0.039,-0.648,0.689,0.39,0.299,-1.136,-0.547,1.451,0.499,0.954,0.577,0.341,-1.247,-0.795,-0.907,1.316,1.347,1.493,1.133,-1.345,-0.306,0.79,-0.348,0.036,-1.011,0.73,-0.388,-0.442,-0.767,0.484,-1.766,-0.693,0.23,3.869,-1.704,1.393,1.911,-2.058,2.156,0.74,0.489,0.204,-0.851,-0.024,-0.156,0.327,0.019,-0.864,-0.737,1.177,-0.645,0.146,-1.291,-1.136,0.082,-0.236,-1.669,-0.084,-0.779,-2.232,-1.28,0.394,0.327,-0.249,0.019,-1.009,-0.676,-0.92,-1.787,1.732,0.144,0.714,0.449,-0.416,1.859,-0.557,1.298,0.493,-0.755,-0.1,-0.139,-1.164,2.557,1.529,1.346,1.517,-2.687,-0.416,-0.723,0.355,-0.343,-0.591,0.619,0.062,0.364,-1.67,-1.23,1.509,0.276,1.718,-1.575,0.444,1.22,0.714,1.418,1.253,0.351,2.151,0.772,1.198,-0.692,-0.986,0.806,-0.911,1.079,-1.677,-0.346,-0.125,-0.282,-1.95,0.896,2.21,-0.715,-1.53,0.698,-0.93,0.173,-0.194,-1.849,-0.872,-1.108,-1.026,-1.115,0.479,-0.414,0.126,2.349,-0.941,-0.765],"I":[-1.744,-1.21,0.147,1.956,1.086,0.095,-2.635,0.361,-1.149,-0.98,0.538,-0.645,0.719,-0.831,-1.791,0.705,-1.057,1.309,1.174,-0.475,0.675,-0.794,1.785,0.074,-1.027,-0.843,1.475,-0.581,-1.171,-0.282,1.058,0.408,-2.799,-0.543,-1.463,-0.673,-1.946,-2.191,-2.388,1.312,0.272,0.441,-1.188,-0.102,0.049,0.07,0.713,0.196,-0.761,-0.355,0.487,0.316,0.27,0.542,0.429,-0.523,0.984,-1.804,-0.073,-0.889,-1.021,2.296,-1.29,0.378,-0.231,2.287,1.184,-0.309,-0.502,-1.883,-0.52,-0.662,0.635,1.079,0.039,0.247,1.088,-0.827,0.66,-0.756,-0.754,-1.053,-0.534,-0.984,0.112,0.227,-1.319,0.528,1.592,-0.117,0.921,-0.99,-0.863,-0.553,-0.546,0.353,0.111,0.226,-0.499,0.101,-1.669,0.109,0.513,0.679,1.051,-0.33,-0.856,1.63,0.178,-0.77,1.661,0.039,-1.107,-1.539,1.867,-0.507,-0.192,-1.91,-1.893,0.479,0.602,-1.833,0.831,-0.539,0.41,-1.028,-0.203,1.101,-0.179,-0.942,-0.19,0.881],"th":[3.204,-0.805,0.592,-0.283,-1.166,1.165,0.397,1.607,-0.851,-1.284,0.41,2.037],"tau":[1.609,7.03,12,1.489,4.216,2.58,7.528,2.514,3.939,2.858,7.891,5.487]},{"coreN":4,"nL":2,"sym":false,"len":[5,9,3,6,6,4],"ang0":1.615856847218591,"segLen":4.818717118082195,"dphi":5.462987459970273,"waveK":1.047655176980224,"bendGain":0.47822525628644863,"hueC":0.5059327685975044,"hueL":0.39056057909642594,"alpha":0.8734369899850484,"repro":3.5,"m":6,"W":[-0.065,-1.779,2.811,1.458,-0.511,0.039,-0.648,0.772,0.39,0.299,-1.185,-0.547,1.451,0.499,0.954,0.384,0.089,-1.247,-1.326,-0.907,1.204,1.152,1.493,1.133,-0.71,-0.306,0.79,-0.348,0.048,-1.011,0.73,0.258,-0.442,-0.767,-0.053,-1.207,-0.838,0.23,3.127,-1.704,1.393,1.911,-2.058,2.156,0.75,0.489,0.204,-0.851,0.225,-0.156,1.229,-0.359,-0.864,-0.665,1.39,-0.645,0.146,-1.291,-0.866,0.082,-0.048,-1.669,0.229,-0.5,-2.232,-1.28,0.394,0.327,-0.249,0.959,-1.009,-0.676,-0.253,-1.919,1.732,0.785,0.232,1.185,-0.416,1.859,-0.557,1.298,0.493,-0.755,-0.374,-0.139,-0.798,2.557,1.154,1.346,1.659,-2.687,-0.416,-0.67,-0.368,-0.343,-0.591,0.619,0.563,0.332,-1.67,-1.23,1.857,-0.299,1.718,-1.575,-0.039,1.097,0.363,1.418,1.253,0.351,2.151,0.772,1.198,-0.138,-1.113,0.649,-0.564,1.079,-1.218,-0.346,0.536,-0.269,-1.766,0.896,2.21,-0.715,-1.53,0.503,-0.93,0.173,-0.194,-1.849,-0.918,-1.222,-1.83,-1.446,0.479,-0.414,0.126,3.099,-1.102,-0.765],"I":[-1.744,-1.21,0.147,1.956,1.086,0.664,-1.952,0.361,-1.149,-0.986,-0.119,-0.369,0.719,-0.831,-1.791,0.705,-1.057,1.439,0.759,-0.475,0.675,-0.794,1.785,0.482,-1.027,-1.381,1.475,-0.581,-1.171,-0.466,1.058,0.408,-2.799,-0.543,-1.463,-0.673,-2.077,-2.191,-2.388,1.312,0.34,0.441,-1.188,-0.102,-0.175,0.07,0.341,0.196,-0.761,-0.355,0.487,0.627,0.27,0.542,0.429,-0.76,0.984,-2.013,-0.073,-0.889,-1.021,2.913,-1.29,0.378,-0.231,2.364,1.184,-0.309,-0.502,-1.883,-0.52,-0.662,0.635,1.451,0.039,0.247,1.088,-0.827,0.66,-0.756,-0.754,-1.03,-0.534,-0.825,-0.151,0.536,-1.319,1.045,1.592,-0.34,0.921,-0.99,-0.944,-0.553,-0.546,0.353,0.111,0.226,-0.499,0.101,-1.669,0.4,0.513,0.679,1.051,-0.619,-0.856,2.182,0.178,-1.233,1.661,0.31,-1.013,-1.539,1.253,-0.507,-0.192,-1.91,-1.893,0.479,0.602,-1.833,0.491,-0.539,0.711,-1.028,-0.203,1.275,-0.031,-0.942,-0.528,0.881],"th":[3.188,-0.805,0.592,-0.283,-1.166,1.165,0.397,1.607,-0.851,-1.284,0.695,1.993],"tau":[1.386,7.03,12,1.489,4.216,2.58,7.528,2.271,3.939,2.104,7.891,5.565]},{"coreN":4,"nL":2,"sym":false,"len":[4,9,3,7,6,4],"ang0":1.700162609576718,"segLen":4.709227450154773,"dphi":5.559003840322523,"waveK":0.9990913545846896,"bendGain":0.5378139425338073,"hueC":0.4721791395234256,"hueL":0.3881767937686549,"alpha":0.8108899288429778,"repro":5.182997200972277,"m":6,"W":[-0.065,-1.779,2.811,1.458,-0.511,0.477,-0.648,0.794,0.39,0.299,-1.185,-0.547,1.451,0.499,0.954,0.384,0.341,-1.247,-1.326,-0.907,1.237,1.347,1.493,1.133,-1.345,0.373,0.79,-0.348,0.036,-1.011,0.73,0.258,-0.442,-0.767,-0.053,-1.207,-0.56,0.23,3.127,-1.24,1.393,1.911,-2.072,2.156,0.755,0.489,0.204,-0.851,0.225,-0.156,0.327,0.019,-0.864,-0.665,1.39,-0.645,0.146,-1.291,-0.842,0.082,-0.048,-1.669,-0.084,-0.5,-2.232,-1.28,0.394,0.327,-0.249,0.959,-1.009,-0.676,-0.253,-2.256,1.732,0.785,0.232,1.185,-0.416,1.859,-0.557,1.298,0.493,-0.755,-0.374,-0.128,-0.798,2.557,1.154,1.346,1.659,-2.687,-0.416,-0.67,-0.368,-0.343,-0.591,0.619,0.563,0.332,-1.67,-1.23,1.857,-0.299,1.718,-1.575,-0.039,1.097,0.363,1.647,1.253,0.351,2.151,0.772,1.198,-0.138,-0.986,0.649,-0.564,1.079,-1.218,-0.346,0.536,-0.269,-1.766,0.896,2.21,-0.715,-1.53,0.503,-0.93,0.173,-0.194,-1.849,-0.872,-1.222,-1.152,-1.446,0.479,-0.414,0.126,2.349,-1.102,-0.765],"I":[-1.744,-1.21,0.147,1.956,1.086,0.664,-1.952,0.361,-1.149,-0.986,-0.119,-0.369,0.719,-0.831,-1.791,0.705,-1.057,1.492,0.759,-0.419,0.675,-0.794,2.068,-0.034,-1.027,-0.843,1.475,-0.149,-1.171,-0.468,1.058,0.408,-2.799,-0.543,-2.007,-0.673,-2.077,-2.526,-2.388,1.312,0.375,0.441,-1.188,-0.102,0.049,0.07,0.341,0.196,-0.761,-0.355,0.487,0.627,0.27,0.542,0.429,-0.76,0.984,-2.013,-0.073,-0.889,-1.021,2.913,-1.29,0.378,-0.231,2.364,1.184,-0.555,-0.502,-1.883,-0.52,-0.662,0.635,1.451,0.039,0.247,1.088,-0.827,0.66,-0.756,-0.754,-0.783,-0.534,-0.984,0.112,0.536,-1.319,1.045,1.592,-0.34,0.921,-0.99,-0.944,-0.346,-0.546,1.031,0.111,0.226,-0.499,0.101,-1.669,0.306,0.513,0.679,1.051,-0.33,-0.856,1.63,0.178,-0.877,1.661,-0.121,-1.013,-1.539,1.253,-0.084,-0.192,-1.91,-1.893,0.479,0.886,-1.627,0.831,-0.539,0.711,-1.028,-0.203,1.161,-0.031,-0.942,-0.325,0.881],"th":[3.188,-0.805,0.592,-0.283,-1.166,1.165,0.397,1.607,-0.851,-1.105,0.695,1.993],"tau":[1.386,7.03,12,1.489,4.216,2.58,7.528,1.894,3.939,2.104,7.891,5.565]},{"coreN":6,"nL":2,"sym":false,"len":[3,9,3,6,5,5],"ang0":1.4149956934449242,"segLen":4.822450022586591,"dphi":4.764938289812254,"waveK":0.878810716354352,"bendGain":0.28039017239154557,"hueC":0.45615461806572233,"hueL":0.41480197331269,"alpha":0.6553057663118259,"repro":4.452968013605413,"m":6,"W":[-0.065,-1.779,2.743,1.458,-1.139,0.423,-0.648,0.689,0.39,0.299,-1.136,-0.547,1.451,0.499,0.954,0.259,0.341,-1.247,-0.795,-0.907,1.204,1.347,1.493,1.133,-1.345,-0.306,0.79,-0.348,-0.314,-1.011,0.365,-0.028,-0.442,-0.767,-0.113,-1.766,-0.838,0.23,3.869,-1.704,1.393,1.911,-2.058,2.156,0.74,0.489,0.204,-0.851,0.225,0.242,1.207,0.019,-0.864,-0.249,1.39,-0.645,0.146,-1.291,-0.842,0.082,-0.048,-1.669,-0.084,-0.779,-2.232,-1.28,0.394,0.433,-0.249,0.019,-1.009,-0.676,-0.253,-1.787,1.732,0.144,1.248,0.972,-0.416,1.859,-0.557,1.298,0.493,-0.755,-0.374,-0.139,-0.798,2.276,1.012,1.346,1.659,-2.687,-0.416,-0.723,0.355,-0.803,-1.465,0.977,0.548,0.332,-1.67,-1.074,1.509,0.276,1.718,-1.575,-0.039,1.245,0.363,1.418,1.253,0.351,2.415,0.772,0.85,-0.692,-0.986,0.649,-0.564,1.079,-1.457,-0.346,-0.235,-0.282,-1.376,1.044,2.21,-0.585,-1.53,0.503,-0.692,0.173,-0.194,-1.849,-0.872,-1.108,-1.152,-0.945,0.479,-0.414,0.126,2.349,-0.746,-0.765],"I":[-1.744,-1.21,0.147,1.956,1.086,0.664,-1.952,0.695,-1.149,-0.98,-0.119,-0.369,0.719,-0.831,-1.791,0.705,-1.057,2.275,1.174,-0.475,0.675,-0.794,1.785,0.074,-1.027,-0.693,1.475,-0.581,-1.171,-0.466,1.058,0.408,-2.688,-0.543,-1.463,-0.717,-2.077,-2.554,-2.388,1.312,0.272,0.913,-1.188,-0.102,0.049,0.07,0.713,0.196,-0.761,-0.721,0.76,0.094,0.479,0.542,0.429,-0.735,0.984,-1.804,-0.073,-0.889,-1.021,2.296,-1.29,0.378,-0.323,2.287,1.184,-0.412,-0.502,-1.883,-0.52,-0.662,0.635,1.079,0.039,0.247,1.088,-0.827,0.66,-0.756,-0.754,-1.033,-0.534,-0.984,0.112,0.227,-1.319,0.643,1.592,-0.539,0.921,-0.99,-0.863,0.164,-0.546,0.281,0.111,0.226,-0.499,0.101,-1.669,0.784,0.513,0.679,1.051,-0.33,-0.856,1.63,0.178,-0.77,1.661,0.039,-1.013,-2.035,1.867,-0.507,-0.192,-1.91,-1.893,0.479,0.602,-1.833,0.831,-0.539,0.41,-1.028,-0.203,1.101,-0.452,-0.942,-0.136,0.881],"th":[3.188,-0.805,0.592,-0.283,-1.166,0.916,0.397,1.607,-0.851,-1.284,0.547,1.754],"tau":[1.609,7.03,12,1.232,4.216,2.58,7.528,2.514,3.939,2.104,7.891,5.565]},{"coreN":6,"nL":2,"sym":false,"len":[3,8,3,6,4,5],"ang0":1.673711558229997,"segLen":5,"dphi":4.81099025784699,"waveK":0.8707242240171061,"bendGain":0.30838091911014787,"hueC":0.5327866852869003,"hueL":0.32879104708060414,"alpha":0.7390441228141034,"repro":4.211368044245318,"m":6,"W":[-0.065,-1.779,2.743,1.458,-0.511,-0.24,-0.648,0.546,0.39,0.299,-1.136,-0.547,1.451,0.499,0.616,0.577,0.341,-1.247,-0.795,-0.907,1.204,1.347,1.493,1.133,-1.345,-1.034,0.207,-0.348,0.036,-1.011,0.73,0.258,-0.442,-0.767,-0.053,-1.766,-0.838,0.23,3.869,-1.704,0.843,1.911,-2.058,2.156,0.74,0.489,0.204,-0.851,0.225,-0.156,0.327,0.019,-0.864,-0.665,1.39,-0.645,0.146,-1.291,-0.842,0.082,-0.048,-1.669,-0.084,-1.457,-2.452,-1.28,0.394,0.327,-0.249,0.019,-1.009,-0.676,-0.253,-1.787,1.732,0.144,0.714,0.63,-0.416,2.043,-0.557,1.298,0.493,-0.755,0.179,-0.837,-0.798,2.557,1.529,1.346,1.659,-2.687,-0.416,-0.723,0.355,-0.343,-0.591,0.619,0.15,0.688,-1.67,-1.23,1.744,0.276,1.718,-1.335,-0.039,1.22,0.363,1.418,1.253,0.351,2.151,1.428,1.198,-0.692,-0.986,0.649,-0.564,1.079,-1.457,-0.346,0.039,-0.282,-1.376,0.896,2.182,-0.715,-1.53,0.503,-0.93,0.303,-0.194,-1.849,-0.872,-1.108,-1.152,-1.115,0.766,-0.414,0.126,2.349,-0.68,-0.756],"I":[-1.744,-1.21,0.147,1.956,1.086,0.738,-1.952,0.361,-1.149,-0.98,-0.119,-0.369,0.719,-0.831,-1.791,0.705,-1.057,1.309,1.174,-0.475,0.675,-0.794,1.785,0.074,-1.027,-0.843,1.475,-0.581,-1.171,-0.466,1.058,0.408,-3.465,-0.543,-1.463,-0.673,-2.584,-2.191,-3.204,1.47,0.272,0.595,-1.188,-0.102,0.049,0.417,0.713,0.196,-0.761,-0.355,0.487,-0.281,0.27,0.542,0.429,-0.76,0.984,-1.804,0.551,-0.586,-1.021,2.296,-1.29,0.378,-0.231,2.287,1.184,-0.309,-0.502,-1.883,-0.52,-0.662,0.635,1.079,0.039,0.247,1.088,-0.827,0.66,-0.756,-0.754,-1.033,-0.639,-0.984,0.112,0.227,-1.047,0.528,1.592,-0.233,0.921,-0.99,-0.863,-0.553,-0.546,0.353,0.111,0.226,-0.499,0.101,-1.669,0.784,0.513,0.679,1.051,-0.33,-0.856,1.63,0.178,-0.77,1.661,-0.298,-0.841,-1.759,1.867,-0.818,-0.192,-1.91,-1.893,0.479,0.602,-1.833,0.831,-0.539,0.41,-1.028,-0.203,1.101,-0.179,-0.942,-0.19,0.881],"th":[3.188,-0.805,0.812,-0.283,-1.166,1.094,0.397,1.607,-0.851,-1.284,0.41,2.037],"tau":[1.609,7.03,12,1.489,4.216,2.58,6.244,2.514,3.939,2.104,7.891,5.565]},{"coreN":4,"nL":3,"sym":true,"len":[5,10,3,5,4,3],"ang0":1.9953613220996713,"segLen":4.949915514035213,"dphi":4.83963929107848,"waveK":1.0065918561743843,"bendGain":0.34425376963224336,"hueC":0.4836384743393243,"hueL":0.35036670341966336,"alpha":0.9594341488130864,"repro":3.5,"m":6,"W":[-0.133,-1.779,2.563,1.436,-0.175,0.039,-0.648,0.689,0.39,0.299,-1.136,-0.547,1.132,0.297,1.357,0.123,0.341,-0.798,-1.326,-0.072,1.134,1.347,1.493,1.123,-1.345,-0.863,0.79,0.177,-0.733,-1.011,0.715,0.239,-0.442,-0.767,-0.053,-1.766,-1.15,0.426,3.869,-1.704,1.432,1.678,-2.058,2.156,0.75,0.489,0.204,-0.851,0.335,-0.278,0.859,0.019,-0.864,-0.889,1.39,-0.205,0.739,-1.291,-1.792,-0.272,-0.048,-1.089,-0.084,-0.5,-2.232,-1.288,0.613,-0.338,-0.411,1.816,-1.009,-0.676,-0.253,-1.758,1.749,0.359,0.091,1.335,-0.416,1.859,-0.557,1.082,0.493,-0.755,-0.374,-0.139,-0.798,2.557,1.622,1.749,1.399,-2.687,-0.416,-0.675,0.355,-0.638,-0.591,-0.251,0.609,0.765,-1.67,-0.829,1.451,-0.798,2.123,-1.575,-0.039,0.879,0.363,1.418,0.817,0.351,2.624,-0.013,1.259,-1.085,-0.613,0.649,-0.428,1.079,-1.457,-0.346,0.342,-0.239,-1.376,0.896,2.461,-0.715,-1.73,0.503,-0.547,-0.507,-0.475,-1.625,-0.387,-1.282,-0.842,-1.446,0.134,-0.414,0.126,2.074,-0.75,-0.765],"I":[-1.083,-1.21,0.147,1.956,1.086,0.664,-2.556,0.203,-1.53,-1.78,0.033,-0.369,0.76,-0.831,-1.289,0.705,-1.508,0.423,0.759,0.009,1.019,-0.794,1.533,0.074,-1.131,-0.843,1.475,-0.797,-1.128,0.015,1.774,0.408,-2.41,-0.543,-1.929,-0.405,-1.912,-2.549,-2.228,1.312,-0.158,0.441,-1.188,-0.102,0.049,0.07,0.713,0.196,-0.761,-0.369,0.222,0.356,0.27,0.17,0.429,-0.108,0.984,-1.722,-0.073,-0.889,-1.021,2.296,-1.29,0.378,-0.231,2.086,1.345,-0.171,-0.386,-1.628,-0.52,-0.981,0.284,0.84,0.039,0.149,0.333,-0.8,0.66,-0.756,-0.754,-1.03,0.043,-0.671,0.017,0.227,-1.1,0.528,1.592,-0.303,0.921,-0.99,-0.917,-0.535,-0.546,0.353,0.456,0.226,-0.499,-0.011,-1.669,1.382,0.513,0.679,1.346,-0.419,-0.142,1.63,0.164,-0.377,1.059,0.741,-1.2,-1.739,1.149,-0.507,-0.192,-1.91,-1.598,0.054,0.602,-1.833,0.054,-0.125,0.169,-0.526,-0.203,1.101,-0.181,-0.949,-0.19,0.881],"th":[3.188,-0.915,0.447,-0.283,-1.166,1.165,0.739,1.607,-2.085,-1.284,0.413,1.89],"tau":[1.114,7.03,12,1.489,4.216,2.21,7.528,2.514,3.617,2.104,8.314,6.324]},{"coreN":4,"nL":2,"sym":false,"len":[5,8,3,6,6,4],"ang0":1.9997553208446135,"segLen":4.876620341218685,"dphi":5.185826094519932,"waveK":0.8618381183297492,"bendGain":0.48802703580574036,"hueC":0.48660670614913704,"hueL":0.38287282010686274,"alpha":0.8225175734512384,"repro":4.147124907332422,"m":6,"W":[-0.065,-1.779,2.811,1.458,-0.511,0.039,-0.648,0.772,0.39,0.299,-1.185,-0.409,1.451,0.499,0.954,0.384,0.341,-1.247,-1.326,-0.132,1.204,1.347,1.493,1.133,-1.345,-0.306,0.79,-0.348,0.036,-1.011,0.73,-0.049,-0.442,-0.767,-0.053,-1.207,-0.838,0.544,3.127,-1.704,1.393,1.911,-2.058,2.156,0.75,0.489,0.204,-0.851,0.225,-0.156,0.327,0.019,-0.344,-0.665,1.39,-0.645,0.146,-1.291,-0.842,0.082,-0.048,-1.669,-0.084,-0.732,-2.232,-1.28,0.394,-0.109,-0.249,0.959,-1.009,-0.676,-0.253,-1.919,1.732,0.785,0.232,1.185,-0.416,1.859,-0.557,1.298,0.626,-0.755,-0.374,-0.139,-0.798,2.557,1.154,1.306,1.659,-2.687,-0.416,0.201,-0.368,-0.343,-0.591,0.619,0.563,0.332,-1.67,-1.23,1.857,-0.241,1.948,-1.575,-0.039,1.097,0.363,1.418,1.253,0.351,2.151,0.772,1.198,-0.138,-0.837,0.649,-0.564,1.079,-1.218,-0.346,0.536,-0.269,-1.766,0.896,2.21,-0.715,-1.53,0.503,-0.93,0.173,-0.219,-1.849,-0.872,-1.222,-1.152,-1.446,0.479,-0.414,0.126,2.349,-1.102,-0.765],"I":[-1.744,-1.21,0.147,1.956,0.386,0.664,-1.436,0.361,-1.149,-0.986,-0.119,-0.369,0.719,-0.325,-1.791,0.705,-1.057,1.309,0.759,-0.475,0.675,-0.676,1.785,-0.034,-1.027,-0.843,1.475,-0.581,-1.171,-0.466,1.058,0.408,-2.799,-0.543,-1.463,-0.673,-1.785,-2.191,-2.388,1.312,0.375,0.441,-1.188,0.37,0.912,0.07,0.341,0.235,-0.761,-0.355,0.348,0.627,0.27,0.542,0.429,-0.76,0.984,-2.013,-0.073,-0.889,-1.021,2.913,-1.29,0.378,-0.231,2.364,1.184,-0.309,-0.502,-1.883,-0.744,-0.662,0.635,1.451,0.039,0.247,1.088,-0.827,0.66,-1.195,-0.754,-1.03,-0.534,-0.947,-0.177,0.536,-1.319,1.045,1.592,-0.34,0.921,-0.99,-1.14,-0.553,-0.546,0.353,0.111,0.226,-0.499,0.101,-1.813,0.637,0.513,0.679,1.051,-0.33,-0.856,1.63,0.178,-1.233,1.661,-0.284,-1.013,-1.539,1.471,-0.507,-0.192,-1.91,-1.502,0.96,0.602,-1.833,0.862,-0.539,0.711,-1.028,-0.203,1.275,-0.031,-0.942,-0.528,0.881],"th":[3.188,-0.805,0.592,-0.283,-1.166,1.165,0.397,1.369,-0.851,-1.284,0.695,1.993],"tau":[1.386,7.03,12,1.489,4.216,2.58,7.829,2.271,3.939,2.104,7.891,5.565]},{"coreN":4,"nL":2,"sym":false,"len":[3,10,3,6,5,5],"ang0":1.355646286449925,"segLen":5,"dphi":5.046450596168481,"waveK":1.0001676772508963,"bendGain":0.30909835426080656,"hueC":0.47285078940838243,"hueL":0.38964838216103015,"alpha":0.6612459188092836,"repro":3.711051549159125,"m":6,"W":[-0.065,-1.779,2.743,1.458,-0.511,0.039,-0.648,0.689,0.39,0.299,-1.136,-0.547,1.451,0.499,0.954,0.259,0.341,-1.723,-0.795,-0.243,1.412,1.347,1.493,1.133,-1.345,-0.306,0.79,-0.348,-0.314,-0.238,0.365,0.258,-0.442,-0.767,-0.113,-1.766,-0.838,0.23,3.397,-1.704,1.393,1.911,-2.058,2.156,0.74,0.489,0.204,-0.851,0.225,0.242,0.327,0.019,-0.864,-0.355,1.39,-0.645,0.146,-1.291,-0.842,0.082,-0.048,-1.669,-0.084,-0.779,-2.232,-1.28,0.394,0.433,-0.249,0.019,-1.009,-0.676,-0.253,-1.787,1.732,0.144,1.248,0.972,0.124,1.859,-0.557,1.298,0.493,-0.755,-0.374,-0.139,-0.798,2.557,1.507,1.549,1.659,-2.687,-0.416,-0.583,0.355,-0.343,-0.591,0.58,0.548,0.332,-1.67,-1.074,1.509,0.276,1.718,-1.54,-0.039,1.245,0.363,1.418,1.253,0.351,2.415,0.772,1.198,-0.692,-0.986,0.649,-1.119,1.079,-1.457,-0.346,-0.125,-0.282,-1.376,0.896,2.21,-0.715,-1.53,0.503,-0.692,0.173,-0.194,-1.849,-0.872,-1.108,-1.152,-0.945,0.479,-0.414,0.126,2.285,-0.746,-0.765],"I":[-1.744,-1.21,0.147,1.956,1.086,0.664,-1.952,0.695,-1.149,-0.98,-0.119,-0.369,0.719,-0.831,-1.791,0.705,-1.057,1.309,1.174,-0.223,-0.054,-0.794,1.785,0.074,-0.762,-0.693,1.475,-0.581,-1.171,-0.466,1.058,0.262,-2.688,-0.543,-1.463,-0.717,-2.077,-2.554,-1.702,1.312,0.272,0.913,-1.188,-0.102,0.049,0.07,0.816,0.196,-0.593,-0.721,0.487,0.094,0.27,0.542,0.429,-0.735,0.984,-1.804,-0.073,-0.889,-1.021,2.296,-1.29,0.549,-0.323,2.287,1.184,-0.309,-0.502,-1.883,-0.52,-0.662,0.635,1.079,-0.471,0.247,1.088,-0.827,0.66,-0.756,-0.754,-1.033,-0.534,-0.984,0.112,0.227,-1.319,0.773,1.592,-0.233,0.921,-0.99,-0.863,0.164,-0.546,0.353,0.159,0.226,-0.499,0.101,-1.669,0.784,0.513,0.679,1.051,-0.33,-0.856,1.63,0.178,-0.77,1.661,0.039,-1.013,-1.539,1.867,-0.507,-0.192,-1.91,-1.893,0.479,0.602,-2.063,0.511,-0.531,0.41,-1.028,-0.279,1.101,-0.452,-0.942,-0.19,0.881],"th":[3.188,-0.805,0.41,-0.283,-1.166,1.165,0.397,1.607,-0.851,-1.284,0.547,2.037],"tau":[1.609,7.03,12,1.232,4.216,2.58,7.528,2.514,3.939,2.104,7.891,5.565]}];</script>
+</body></html>
+
+</body></html>

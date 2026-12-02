@@ -1,0 +1,2788 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1"><style>:root{color-scheme:light}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Universo Vivo</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font:12px ui-monospace,Menlo,monospace;color:#bcd}
+canvas{position:fixed;left:0;top:0;width:100%;height:100%;cursor:grab;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+button{touch-action:manipulation}
+@media (pointer:coarse){#help{display:none}#bar{flex-wrap:wrap;gap:6px;padding:8px}button{padding:8px 10px;min-height:44px}#hud{font-size:10px}}
+#hud{position:fixed;left:8px;top:6px;white-space:pre;text-shadow:0 0 3px #000;pointer-events:none;z-index:2}
+#help{position:fixed;left:8px;bottom:56px;opacity:.5;pointer-events:none;z-index:2;max-width:92vw}
+#bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;justify-content:center;padding:10px;z-index:3;background:linear-gradient(transparent,#02030acc)}
+button{font:inherit;color:#d8e2f2;background:#0b1020cc;border:1px solid #ffffff26;border-radius:8px;padding:8px 14px;cursor:pointer;min-height:38px}button:hover{border-color:#ffffff66}
+</style>
+<script>
+window.__show=function(m){try{var d=document.getElementById('__err');if(!d){d=document.createElement('pre');d.id='__err';d.style.cssText='position:fixed;left:6px;right:6px;top:30px;z-index:99;color:#ff9a9a;background:#000d;padding:8px;border-radius:8px;white-space:pre-wrap;word-break:break-all;font:11px ui-monospace,monospace;max-height:55vh;overflow:auto';(document.body||document.documentElement).appendChild(d)}
+ if(d.textContent.indexOf(m)<0&&d.textContent.length<3000)d.textContent+=m+'\n'}catch(e){}};
+addEventListener('error',function(e){window.__show('ERRO: '+(e.message||e)+(e.lineno?' (linha '+e.lineno+')':''))});
+addEventListener('unhandledrejection',function(e){window.__show('ERRO: '+(e.reason&&e.reason.message||e.reason))});
+</script>
+</head><body>
+<canvas id="c"></canvas><div id="hud"></div>
+<div id="bar"><button id="bV" type="button">acelerar ×1</button><button id="bN" type="button">supernova agora</button><button id="bT" type="button">viajar até uma estrela</button><button id="bH" type="button">visão geral</button><button id="bE" type="button">apagar gás: não</button><button id="bR" type="button">reiniciar</button></div>
+<div id="help">toque: arrastar move · pinça: zoom · toque duplo: viajar até o ponto/estrela · botão "apagar gás" liga o dedo como borracha · mouse: roda: zoom no cursor · duplo clique: viajar até o ponto (galáxia) ou a estrela · arrastar: mover · shift+arrastar: apagar gás · espaço: reiniciar · ↑/↓: velocidade</div>
+<script>
+/* Universo Vivo v1: nuvem de gás (partículas) que colapsa sozinha em estrelas; estrelas crescem acretando gás e a massa decide o destino:
+ * as massivas explodem em supernova, devolvem o gás aquecido (nebulosa), deixam um buraco negro ou estrela de nêutrons; o gás esfria e colapsa de novo. */
+const Q=new URLSearchParams(location.search);
+const AUTO=!Q.get('n');const QUAL=[20,18,16];let qi=1,bestQ=0,stable=0,AUTO_DONE=false;
+const COARSE=matchMedia('(pointer:coarse)').matches;
+let LOGN=+Q.get('n')||(COARSE?QUAL[2]:QUAL[1]);let SPF=+Q.get('spf')||2;
+const cv=document.getElementById('c');
+const gl=cv.getContext('webgl2',{antialias:false,preserveDrawingBuffer:true});
+const hasCBF=!!gl.getExtension('EXT_color_buffer_float'),hasFB=!!gl.getExtension('EXT_float_blend');gl.getExtension('OES_texture_float_linear');
+const DIAG=[];const dl=m=>{DIAG.push(m)};
+function runDiag(){try{
+ const dbg=gl.getExtension('WEBGL_debug_renderer_info');dl('GPU: '+(dbg?gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER)));dl('GL: '+gl.getParameter(gl.VERSION));
+ dl('ext: color_buffer_float='+hasCBF+' half_float='+!!gl.getExtension('EXT_color_buffer_half_float')+' float_blend='+hasFB+' float_linear='+!!gl.getExtension('OES_texture_float_linear'));
+ dl('limites: draw_buffers='+gl.getParameter(gl.MAX_DRAW_BUFFERS)+' color_att='+gl.getParameter(gl.MAX_COLOR_ATTACHMENTS)+' tex='+gl.getParameter(gl.MAX_TEXTURE_SIZE)+' vtex='+gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS)+' vuni='+gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS)+' funi='+gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS)+' ponto='+gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE));
+ const pf=(sh,t)=>{const f=gl.getShaderPrecisionFormat(sh,t);return f?f.precision+'bit/'+f.rangeMax:'?'};
+ dl('precisão float: frag high='+pf(gl.FRAGMENT_SHADER,gl.HIGH_FLOAT)+' med='+pf(gl.FRAGMENT_SHADER,gl.MEDIUM_FLOAT)+' | vert high='+pf(gl.VERTEX_SHADER,gl.HIGH_FLOAT));
+ const fb=(name,fmt,n,w,h)=>{try{const ts=[],f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);const db=[];
+  for(let i=0;i<n;i++){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texStorage2D(gl.TEXTURE_2D,1,fmt,w,h);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0+i,gl.TEXTURE_2D,t,0);db.push(gl.COLOR_ATTACHMENT0+i);ts.push(t)}
+  gl.drawBuffers(db);const st=gl.checkFramebufferStatus(gl.FRAMEBUFFER);let r=st===gl.FRAMEBUFFER_COMPLETE?'ok':'FALHOU('+st+')';
+  if(st===gl.FRAMEBUFFER_COMPLETE){gl.clearBufferfv(gl.COLOR,0,[1.5,-2,0,3]);const a=new Float32Array(4);gl.readBuffer(gl.COLOR_ATTACHMENT0);gl.readPixels(0,0,1,1,gl.RGBA,gl.FLOAT,a);r+=' leitura='+Array.from(a).join(',');if(gl.getError())r+=' (erro GL)'}
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);ts.forEach(t=>gl.deleteTexture(t));gl.deleteFramebuffer(f);dl('fbo '+name+': '+r)}catch(e){dl('fbo '+name+': EXCEÇÃO '+e.message)}};
+ fb('RGBA32F x1',gl.RGBA32F,1,8,8);fb('RGBA32F x2 (MRT)',gl.RGBA32F,2,8,8);fb('RGBA16F x1',gl.RGBA16F,1,8,8);fb('RGBA16F x2',gl.RGBA16F,2,8,8);
+}catch(e){dl('diag falhou: '+e.message)}}
+runDiag();
+const diagEl=document.createElement('pre');diagEl.style.cssText='position:fixed;left:6px;right:6px;top:30px;z-index:50;color:#9fd;background:#000d;padding:8px;border-radius:8px;white-space:pre-wrap;word-break:break-all;font:10px ui-monospace,monospace;max-height:62vh;overflow:auto;display:none;pointer-events:none';document.body.appendChild(diagEl);
+let diagLive='';const diagShow=v=>{diagEl.style.display=v?'block':'none'};const diagRefresh=()=>{diagEl.textContent=DIAG.join('\n')+'\n'+diagLive};
+const dB=document.createElement('button');dB.textContent='diag';dB.type='button';dB.style.cssText='position:fixed;right:6px;top:4px;z-index:60;min-height:28px;padding:2px 8px';let diagUser=false;dB.onclick=()=>{diagUser=true;const v=diagEl.style.display==='none';if(v)diagRefresh();diagShow(v)};document.body.appendChild(dB);if(COARSE||Q.get('diag')){diagRefresh();diagShow(true);if(!Q.get('diag'))setTimeout(()=>{if(!diagUser)diagShow(false)},15000)}
+if(!hasCBF){window.__show('Este aparelho não renderiza em texturas float (EXT_color_buffer_float). O universo não roda aqui.\n'+DIAG.join('\n'));throw new Error('sem EXT_color_buffer_float')}
+if(gl.getParameter(gl.MAX_DRAW_BUFFERS)<2||gl.getParameter(gl.MAX_COLOR_ATTACHMENTS)<2){window.__show('GPU sem 2 saídas de render (MRT).\n'+DIAG.join('\n'));throw new Error('mrt')}
+const RCAP=COARSE?1000:1920,DPRM=COARSE?Math.min(devicePixelRatio,1.5):devicePixelRatio;let VW=+Q.get('w')||Math.min(innerWidth*DPRM|0,RCAP),VH=+Q.get('h')||Math.min(innerHeight*DPRM|0,RCAP);cv.width=VW;cv.height=VH;
+let SZ=1<<(LOGN>>1),N=SZ*SZ;const DG=256,NS=48;
+const GASK=+Q.get('gas')||(Q.get('render')?.7:1);let orbT=null;const SNI=+Q.get('sni')||1;
+const GK=+Q.get('gk')||3e-7, THR=+Q.get('thr')||12, TMIN=+Q.get('tmin')||350;
+
+const progSafe=(vs,fs)=>{try{return prog(vs,fs)}catch(e){return null}};
+function prog(vs,fs){const p=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){const sh=gl.createShader(t);gl.shaderSource(sh,'#version 300 es\nprecision highp float;precision highp int;precision highp sampler2D;\n'+s);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS)){const em='SHADER '+(t===gl.VERTEX_SHADER?'vertex':'fragment')+' falhou: '+gl.getShaderInfoLog(sh)+' | '+s.slice(0,90).replace(/\n/g,' ');dl(em);window.__show(em)}if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(sh)+'\n'+s.split('\n').map((l,i)=>(i+3)+': '+l).join('\n'));gl.attachShader(p,sh)}gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS)){const em='LINK falhou: '+gl.getProgramInfoLog(p)+' | '+vs.slice(0,70).replace(/\n/g,' ');dl(em);window.__show(em);throw new Error(gl.getProgramInfoLog(p))}
+ p.u={};const n=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);for(let i=0;i<n;i++){const a=gl.getActiveUniform(p,i);p.u[a.name.replace('[0]','')]=gl.getUniformLocation(p,a.name)}return p}
+const QV=`out vec2 uv;void main(){vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*2.;uv=p;gl_Position=vec4(p*2.-1.,0,1);}`;
+const RND=`uint ph(uint x){x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;return x;}float rnd(uint x){return float(ph(x))/4294967295.;}`;
+
+// ---- dinâmica do gás: gravidade das estrelas + autoatração (gradiente de densidade) + resfriamento + onda de choque ----
+// estado S0=(pos,vel)  S1=(dono+1, vivo(>0)/preso(0)/apagado(-1), aleatório, calor)
+const SNR=`uniform vec4 SA,SF,SB,SJ,SK;
+float angd(float a,float b){float d=a-b;return abs(d-6.2832*floor(d/6.2832+.5));}
+float snRad(float an){float r=1.+SA.x*sin(SF.x*an+SB.x)+SA.y*sin(SF.y*an+SB.y)+SA.z*sin(SF.z*an+SB.z)+SA.w*sin(SF.w*an+SB.w);
+ r+=SJ.y*exp(-pow(angd(an,SJ.x)/SK.x,2.))+SJ.w*exp(-pow(angd(an,SJ.z)/SK.x,2.));return max(r,.25);}`;
+const dynU=prog(QV,`in vec2 uv;layout(location=0)out vec4 o0;layout(location=1)out vec4 o1;
+uniform sampler2D S0,S1,D;uniform vec4 BD[${NS}];uniform float BR[${NS}];uniform float PK[${NS}];uniform float dt,gk,avg,rv,seed,act,hdec,erOn;uniform vec4 SN;uniform vec3 ER;${RND}${SNR}
+void main(){ivec2 ij=ivec2(gl_FragCoord.xy);vec4 s0=texelFetch(S0,ij,0),s1=texelFetch(S1,ij,0);vec2 p=s0.xy,v=s0.zw;float hold=s1.x,by=s1.y,heat=s1.w;
+ if(by<-.5){o0=s0;o1=s1;return;}
+ uint hh=uint(ij.x)*7919u+uint(ij.y)*104729u+uint(seed)*2654435u;
+ if(by<=0.){int k=int(hold-.5);
+  if(rv>.5&&abs(hold-rv)<.1){float a=rnd(hh)*6.2832,sp=.5+rnd(hh+17u);vec2 dir=vec2(cos(a),sin(a));p=fract(BD[k].xy+dir*.008);v=dir*SN.w*.3*sp;by=.5+.8*rnd(hh+5u);hold=0.;heat=1.;}
+  else{p=BD[k].xy;v=vec2(0);}
+  o0=vec4(p,v);o1=vec4(hold,by,s1.z,heat);return;}
+ vec2 a=vec2(0);int cap=-1;
+ for(int i=0;i<${NS};i++){float m=BD[i].z;if(m<=0.)continue;vec2 d=BD[i].xy-p;d-=round(d);float r2=dot(d,d)+BD[i].w;a+=m*d*inversesqrt(r2)/r2;if(BR[i]>0.&&dot(d,d)<BR[i]*BR[i]&&rnd(hh+uint(i)*977u+13u)<PK[i])cap=i;}
+ v+=a*dt;
+ float L=3.,h=exp2(L)/256.;float r0=textureLod(D,p,L).x;
+ vec2 g=vec2(textureLod(D,p+vec2(h,0),L).x-textureLod(D,p-vec2(h,0),L).x,textureLod(D,p+vec2(0,h),L).x-textureLod(D,p-vec2(0,h),L).x)/(2.*h);
+ float rn=r0/avg;v+=gk*g/(r0+avg*.3)*smoothstep(.5,2.5,rn)*dt;v*=1.-.0025*smoothstep(1.5,5.,rn);v*=1.-.012*smoothstep(0.,.4,heat);
+ if(act>.5){vec2 dd=p-SN.xy;dd-=round(dd);float rr=length(dd);float an=atan(dd.y,dd.x);float Rn=SN.z*snRad(an);if(abs(rr-Rn)<.022){vec2 dir=dd/max(rr,1e-5);float vr=dot(v,dir);v+=dir*(SN.w*.7-vr)*.5;heat=1.;}}
+ if(erOn>.5){vec2 de=p-ER.xy;de-=round(de);if(dot(de,de)<ER.z*ER.z)by=-1.;}
+ if(cap>=0){hold=float(cap+1);by=0.;p=BD[cap].xy;v=vec2(0);}
+ float vm=length(v);if(vm>.003)v*=.003/vm;
+ heat*=hdec;p=fract(p+v*dt);
+ o0=vec4(p,v);o1=vec4(hold,by,s1.z,heat);}`);
+// densidade (+ velocidade média)
+const depP=prog(`uniform sampler2D S0,S1;uniform int SZ;void main(){ivec2 ij=ivec2(gl_VertexID%SZ,gl_VertexID/SZ);vec4 s0=texelFetch(S0,ij,0),s1=texelFetch(S1,ij,0);gl_Position=vec4(s0.xy*2.-1.,0,1);if(s1.y<=0.)gl_Position=vec4(9,9,9,1);gl_PointSize=1.;}`,
+`out vec4 o;void main(){o=vec4(1,0,0,0);}`);
+const depV=prog(`uniform sampler2D S0,S1;uniform int SZ;flat out vec3 vv;void main(){ivec2 ij=ivec2(gl_VertexID%SZ,gl_VertexID/SZ);vec4 s0=texelFetch(S0,ij,0),s1=texelFetch(S1,ij,0);vv=vec3(s0.zw*400.,s1.w);gl_Position=vec4(s0.xy*2.-1.,0,1);if(s1.y<=0.)gl_Position=vec4(9,9,9,1);gl_PointSize=1.;}`,
+`flat in vec3 vv;out vec4 o;void main(){o=vec4(1,vv);}`);
+// contagem de gás preso em cada estrela
+const capP=prog(`uniform sampler2D S1;uniform int SZ;void main(){ivec2 ij=ivec2(gl_VertexID%SZ,gl_VertexID/SZ);vec4 s1=texelFetch(S1,ij,0);gl_Position=vec4(9,9,9,1);if(s1.y>-.5&&s1.y<.25&&s1.x>.5)gl_Position=vec4((s1.x-.5)/${NS}.*2.-1.,0,0,1);gl_PointSize=1.;}`,
+`out vec4 o;void main(){o=vec4(1,0,0,0);}`);
+// ---- render no estilo A: campo de gás iluminado pelas estrelas + estrelas com PSF do telescópio + bloom HDR ----
+const GL_COMMON=`float h21(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y);}
+float fbm3(vec2 p){float a=.5,s=0.;mat2 m=mat2(1.6,1.2,-1.2,1.6);for(int i=0;i<3;i++){s+=a*vn(p);p=m*p;a*=.5;}return s*1.14;}
+vec3 bb(float k){return mix(mix(vec3(1.,.5,.28),vec3(1.,.88,.7),smoothstep(0.,.5,k)),vec3(.6,.75,1.15),smoothstep(.5,1.,k));}
+vec3 psf(vec2 d,float b,vec3 col,float m){
+ float r2=dot(d,d);float sg=.0008+.0010*m;
+ float core=b*exp(-r2/(2.*sg*sg));float halo=b*.00004/(r2+.00006)*(.3+m);
+ float sp=0.;float L=.02+.2*m;
+ for(int k=0;k<3;k++){float a=1.5708+float(k)*1.0472;vec2 dir=vec2(cos(a),sin(a));float al=dot(d,dir),pe=dot(d,vec2(-dir.y,dir.x));
+  sp+=exp(-abs(pe)/(.0006+.0004*m))*exp(-abs(al)/L)*(1.+.2*sin(al*260.))/(1.+abs(al)*30.);}
+ sp+=.25*exp(-abs(d.y)/.0006)*exp(-abs(d.x)/(L*.35));
+ return col*(core+halo+b*sp*(.08+1.6*m*m));}
+vec3 bgstars(vec2 p,float sc,float seed,float dens,float big,float bmul){
+ vec2 g=p*sc,id=floor(g);vec3 acc=vec3(0);
+ for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){vec2 cid=id+vec2(i,j);if(h21(cid+seed)>dens)continue;
+  vec2 sp=cid+.5+(vec2(h21(cid*1.37+seed+1.7),h21(cid*2.11+seed+4.2))-.5)*.8;vec2 d=(g-sp)/sc;
+  float m=pow(h21(cid+seed+9.1),big);float b=(.02+m*3.)*bmul;float dc=length(g-sp);
+  acc+=psf(d,b,bb(h21(cid+seed+3.3)),m)*(1.-smoothstep(.6,1.4,dc));}
+ return acc;}
+vec3 galaxies(vec2 p){vec2 g=p*14.,id=floor(g);vec3 acc=vec3(0);
+ for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++){vec2 cid=id+vec2(i,j);if(h21(cid+71.)>.2)continue;
+  vec2 sp=cid+.5+(vec2(h21(cid+2.2),h21(cid+8.8))-.5)*.7;vec2 d=g-sp;float a=h21(cid+5.5)*6.28;mat2 R=mat2(cos(a),-sin(a),sin(a),cos(a));d=R*d;d.y*=2.+3.5*h21(cid+1.1);
+  float s=.05+.07*h21(cid+3.4);float r2=dot(d,d);float v=exp(-r2/(s*s))*.8+exp(-r2/(s*s*.08))*1.3;vec3 c=mix(vec3(1.,.6,.32),vec3(.55,.7,1.),h21(cid+6.6));acc+=c*v*(.08+.16*h21(cid+9.9));}
+ return acc;}`;
+const fieldP=prog(QV,`in vec2 uv;out vec4 o;${GL_COMMON}
+uniform sampler2D D;uniform vec2 center,res;uniform float zoom,avg,t,lodB,zr,gasK,bgK;uniform vec4 SP[16];uniform vec3 SC[16];uniform int ns;
+float rho(vec2 w,float lod){return textureLod(D,w,lod).x/avg;}
+vec4 dens(vec2 w,float lod){float s=exp2(lod)/256.*1.1;vec4 a=textureLod(D,w,lod)*3.;for(int i=0;i<8;i++){float an=float(i)*.7854+.39;a+=textureLod(D,w+vec2(cos(an),sin(an))*s,lod)*(i%2==0?1.:.7);}return a/(3.+4.+2.8);}
+void main(){
+ vec2 w=center+(uv-.5)*vec2(res.x/res.y,1.)/zoom;
+ if(zoom>1.6)w=fract(w);
+ bool inw=w.x>=0.&&w.x<=1.&&w.y>=0.&&w.y<=1.;
+ vec3 col=vec3(.004,.006,.014);float T=1.;
+ vec3 emi=vec3(0);
+ if(inw){
+  vec2 wq=w+.014*(vec2(fbm3(w*9.+t*.003),fbm3(w*9.+7.3-t*.002))-.55);vec4 dd=dens(wq,lodB);float r=min(dd.x/avg,60.);float hm=clamp(dd.w/max(dd.x,1e-3),0.,1.);
+  float dt1=fbm3(w*55.+vec2(t*.002,3.)),dt2=fbm3(w*140.+5.);
+  float rd=r*(.6+.8*dt1);float fil=pow(1.-abs(2.*fbm3(wq*38.+vec2(3.,t*.004))-1.),8.)*smoothstep(.4,3.,r);float lane=smoothstep(.55,.85,fbm3(wq*21.+4.))*smoothstep(1.,5.,r);float rl=log(1.+rd*2.5)*smoothstep(.12,1.1,rd);
+  vec3 L=vec3(0);
+  for(int i=0;i<16;i++){if(i>=ns)break;vec2 d=SP[i].xy-w;d-=round(d);float dist=length(d);
+   float tau=0.;for(int k=1;k<=4;k++)tau+=rho(w+d*(float(k)/5.),3.5);tau*=dist*55./4.;
+   L+=SC[i]*exp(-tau*.7)/(dist*dist*40.+.12);}
+  float mk=smoothstep(2.,9.,rd);
+  vec3 gcol=mix(vec3(.4,.72,1.25),vec3(1.,.6,.28),mk);
+  emi+=gcol*L*rl*.45*(.55+.8*dt2);
+  emi+=vec3(.14,.24,.62)*rl*.2*(.6+.8*dt1);emi+=vec3(.5,.8,1.2)*fil*rl*.35*(.3+min(L.b,3.));
+  vec3 hc=mix(vec3(.9,.2,.5),mix(vec3(1.,.5,.15),vec3(1.4,1.2,1.),smoothstep(.5,1.,hm)),smoothstep(.1,.5,hm));
+  emi+=hc*smoothstep(0.,.08,hm)*min(rl*1.6,6.)*.16*(.6+.9*dt2);
+  T=exp(-r*.05*(.6+.8*dt1)-lane*.6);emi*=1.-.55*lane;float ef=smoothstep(0.,.03,min(min(w.x,1.-w.x),min(w.y,1.-w.y)));emi*=ef;
+ }
+ vec2 pb=w-.5;
+ vec3 bg=galaxies(pb*1.2)*.9+bgstars(pb,8.,19.,.3,10.,.12)+bgstars(pb,22.,40.,.5,16.,.22);
+ emi*=gasK/(1.+.03*zr*zr);col+=bg*bgK*T+emi;
+ o=vec4(col,1.);}`);
+const snP=prog(`uniform vec2 center,res,sp;uniform float zoom,hs;out vec2 dl;
+void main(){vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.;vec2 d=sp-center;vec2 ctr=vec2(d.x*2.*zoom*res.y/res.x,d.y*2.*zoom);vec2 off=c*hs*zoom*2.;off.x*=res.y/res.x;gl_Position=vec4(ctr+off,0,1);dl=c*hs;}`,
+`in vec2 dl;out vec4 o;${GL_COMMON}uniform float R,hs,age,kind,sd,amp;
+void main(){vec2 p=dl;float r=length(p);float an=atan(p.y,p.x);float Rr=max(R,1e-4);
+ float Rn=Rr*(1.+.2*sin(3.*an+1.7)+.11*sin(7.*an+sd)+.06*sin(13.*an));float x=(r-Rn)/Rr;vec2 dir=p/max(r,1e-5);
+ vec2 q=dir*5.+vec2(r/Rr)*1.3+sd;float n1=fbm3(q),n2=fbm3(q*2.3+9.1),n3=fbm3(q*4.7+3.3);vec3 c=vec3(0);
+ if(kind<.5){c+=vec3(1.,.95,.9)*exp(-r*r/(Rr*Rr*.05+1e-6))*exp(-age/55.)*7.;c+=vec3(1.,.9,.8)*exp(-pow((r-age*.0009)/.004,2.))*exp(-age/18.)*5.;}
+ else{float ring=exp(-pow(x/.11,2.))*(.5+n1);float ring2=exp(-pow((x+.38)/.2,2.))*.55*(.4+n2);
+  c+=vec3(.2,.95,.9)*ring*1.5+vec3(1.,.4,.7)*ring2*1.2+vec3(.6,.8,1.)*exp(-r*r/(Rr*Rr*.06+1e-6))*1.1;}
+ float edge=1.-smoothstep(.8,1.,r/hs);o=vec4(c*amp*edge,1.);}`);
+const ejP=prog(`uniform vec2 center,res,sp,kick;uniform float zoom,R,age,amp,sd,ptsz,pj,shell;uniform vec3 pal0,pal1,pal2;${RND}${SNR}
+flat out vec3 col;flat out float pa;
+void main(){uint id=uint(gl_VertexID);uint h=id*747796405u+uint(sd*977.)*2891336453u;
+ float u1=rnd(h),u2=rnd(h+1u),u3=rnd(h+2u),u4=rnd(h+3u),u5=rnd(h+4u),u6=rnd(h+5u),u7=rnd(h+6u),u8=rnd(h+7u);
+ float th=u1*6.2832;if(u2<pj){float g=sqrt(-2.*log(u3+1e-4))*cos(6.2832*u4);th=(u7<.5?SJ.x:SJ.z)+g*SK.x*.55;}
+ float rho=pow(u4+1e-4,shell);rho*=1.+SK.w*sin(SK.z*th+sd*3.)*(.5+.5*u5);rho=clamp(rho,0.,1.25);
+ float T=pow(clamp(age/1300.,0.,1.),.5);th+=SK.y*rho*T*2.;
+ float r=rho*R*snRad(th)*(1.+.1*(u5-.5));vec2 pos=sp+kick*R*T+r*vec2(cos(th),sin(th));
+ float front=smoothstep(.78,1.,rho);float hot=exp(-age/300.)*(1.-.5*rho);
+ vec3 c=mix(pal0,pal1,smoothstep(.3,.75,u6));c=mix(c,pal2,smoothstep(.78,.96,u7)*.85);c=mix(c,vec3(.55,.8,1.3),clamp(front*.18+hot*.45,0.,1.));
+ col=c*(.25+.75*u8)*(.4+.8*front+.7*hot);pa=amp;
+ vec2 d=pos-center;gl_Position=vec4(d.x*2.*zoom*res.y/res.x,d.y*2.*zoom,0,1);gl_PointSize=ptsz;}`,
+`flat in vec3 col;flat in float pa;out vec4 o;void main(){float d=length(gl_PointCoord-.5)*2.;float a=exp(-d*d*3.5);o=vec4(col*pa*a,1.);}`);
+const starP=prog(`uniform vec4 SP2[${NS}];uniform vec3 SC2[${NS}];uniform vec2 center,res;uniform float zoom,zr;flat out vec3 sc;flat out float sb,sm;out vec2 dl;
+void main(){vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.;vec4 s=SP2[gl_InstanceID];float hs=max(.05+.38*s.w,.0007*zoom*3.);
+ vec2 d=s.xy-center;vec2 ctr=vec2(d.x*2.*zoom*res.y/res.x,d.y*2.*zoom);vec2 off=c*hs*2.;off.x*=res.y/res.x;
+ gl_Position=vec4(ctr+off,0,1);if(s.z<=0.)gl_Position=vec4(9,9,9,1);dl=c*hs;sc=SC2[gl_InstanceID];sb=s.z;sm=s.w;}`,
+`in vec2 dl;flat in vec3 sc;flat in float sb,sm;uniform float zoom;out vec4 o;${GL_COMMON}void main(){float hs=max(.05+.38*sm,.0007*zoom*3.);float wdw=1.-smoothstep(.12,1.,length(dl)/hs);float rsd=min(.0021*zoom*(.5+.8*sm),.06);float disk=smoothstep(rsd,rsd*.55,length(dl))*step(.01,sb)*min(sb,3.)*.9;vec3 dc=mix(sc,vec3(1.),.35);o=vec4(psf(dl,sb,sc,sm)*wdw+dc*disk*step(2.,zoom),1.);}`);
+const sysP=prog(`uniform vec4 PA[160];uniform vec3 PC[160];uniform vec2 center,res;uniform float zoom;flat out vec3 pc;flat out vec4 pa;flat out float kind;out vec2 dl;
+void main(){vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.;vec4 a=PA[gl_InstanceID];vec3 col=PC[gl_InstanceID];bool ring=col.r<0.;
+ float hs=ring?a.z*1.08:a.z*1.6;vec2 d=a.xy-center;vec2 ctr=vec2(d.x*2.*zoom*res.y/res.x,d.y*2.*zoom);vec2 off=c*hs*2.;off.x*=res.y/res.x;
+ gl_Position=vec4(ctr+off,0,1);if(a.z<=0.)gl_Position=vec4(9,9,9,1);dl=c*hs;pc=ring?vec3(.5,.7,1.):col;pa=a;kind=ring?1.:0.;}`,
+`in vec2 dl;flat in vec3 pc;flat in vec4 pa;flat in float kind;out vec4 o;
+void main(){float d=length(dl);
+ if(kind>.5){float a=exp(-pow((d-pa.z)/.0008,2.))*pa.w*.32;o=vec4(pc*a,1.);return;}
+ float r=pa.z;if(d>r*1.5){o=vec4(0);return;}
+ vec2 q=dl/r;float qq=dot(q,q);float body=smoothstep(1.,.9,sqrt(qq));
+ vec3 n=vec3(q,sqrt(max(1.-qq,0.)));vec3 Ld=normalize(vec3(cos(pa.w),sin(pa.w),.45));
+ float df=max(dot(n,Ld),0.);float band=.85+.15*sin(q.y*9.+pa.w*3.);
+ vec3 c=pc*band*(.06+2.6*df);float rim=pow(1.-n.z,3.)*.25*df;c+=vec3(.5,.7,1.)*rim;
+ float halo=exp(-max(sqrt(qq)-1.,0.)*7.)*.15*step(1.,sqrt(qq));
+ o=vec4(c*body+pc*halo*df,1.);}`);
+const compP=prog(QV,`in vec2 uv;out vec4 o;uniform sampler2D HA;uniform vec2 res;uniform float t,bl,ex;
+float h21(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+vec3 aces(vec3 x){return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.);}
+void main(){vec2 off=(uv-.5)*.004;
+ vec3 c=vec3(textureLod(HA,uv+off,0.).r,textureLod(HA,uv,0.).g,textureLod(HA,uv-off,0.).b);
+ vec3 b=vec3(0);vec2 sz=vec2(textureSize(HA,0));
+ for(int l=2;l<=7;l++){float fl=float(l);vec2 tx=exp2(fl)/sz;vec3 a=vec3(0);
+  for(int j=-1;j<=1;j++)for(int i=-1;i<=1;i++)a+=textureLod(HA,uv+vec2(i,j)*tx*.9,fl).rgb;b+=a/9.*(.28+.09*fl);}
+ c+=b*bl;c+=(h21(gl_FragCoord.xy+fract(t)*91.)-.5)*.012;
+ c=aces(c*ex);c=pow(c,vec3(.94));
+ float vg=1.-.45*pow(length((uv-.5)*vec2(res.x/res.y,1.))*1.05,2.);o=vec4(c*vg,1.);}`);
+
+const dynG=progSafe(QV,`in vec2 uv;layout(location=0)out vec4 o0;layout(location=1)out vec4 o1;
+uniform sampler2D S0,S1;uniform vec4 BD[4];uniform int nb;uniform float dt;
+void main(){ivec2 ij=ivec2(gl_FragCoord.xy);vec4 s0=texelFetch(S0,ij,0),s1=texelFetch(S1,ij,0);vec2 p=s0.xy,v=s0.zw;vec2 a=vec2(0);
+ for(int i=0;i<4;i++){if(i>=nb)break;vec2 d=BD[i].xy-p;d-=round(d);float r2=dot(d,d)+BD[i].w;a+=BD[i].z*d*inversesqrt(r2)/r2;}
+ v+=a*dt;p=fract(p+v*dt);o0=vec4(p,v);o1=s1;}`);
+const drawG=progSafe(`uniform sampler2D S0,S1,D;uniform int SZ;uniform vec2 center;uniform float zoom,asp,psz,avg,bmul;flat out vec4 col;
+void main(){ivec2 ij=ivec2(gl_VertexID%SZ,gl_VertexID/SZ);vec4 s0=texelFetch(S0,ij,0),s1=texelFetch(S1,ij,0);
+ vec2 d=s0.xy-center;float dn=textureLod(D,s0.xy,1.5).x/avg;float heat=smoothstep(18.,160.,dn);float rf=s1.w;
+ vec3 c=mix(vec3(1.,.78,.5),vec3(.5,.72,1.15),smoothstep(.5,2.4,rf));
+ c=mix(c,vec3(.85,.95,1.6),heat);c=mix(c,vec3(1.,.4,.75),smoothstep(5.,30.,dn)*(1.-heat)*.55);
+ float nn=float(SZ*SZ);float br=bmul*.03*s1.y*(nn<=1048576.?sqrt(65536./nn):262144./nn)*(.85+.08*sqrt(dn));
+ col=vec4(c*br,1.);gl_Position=vec4(d.x*2.*zoom*asp,d.y*2.*zoom,0,1);gl_PointSize=psz;}`,
+`flat in vec4 col;out vec4 o;void main(){float d=length(gl_PointCoord-.5)*2.;float a=exp(-d*d*3.);o=vec4(col.rgb*a,1.);}`);
+const bgG=progSafe(QV,`in vec2 uv;out vec4 o;${GL_COMMON}uniform vec2 center,res;uniform float zoom;
+void main(){vec2 w=center+(uv-.5)*vec2(res.x/res.y,1.)/zoom;vec2 pb=w-.5;
+ vec3 bg=galaxies(pb*1.2)*.9+bgstars(pb,8.,19.,.35,8.,.22)+bgstars(pb,22.,40.,.5,14.,.3);o=vec4(vec3(.004,.006,.014)+bg,1.);}`);
+const mixP=progSafe(QV,`in vec2 uv;out vec4 o;uniform sampler2D A,B;uniform float a;void main(){o=vec4(mix(textureLod(A,uv,0.).rgb,textureLod(B,uv,0.).rgb,a),1.);}`);
+const allTex=[];
+function tex(w,h,fmt,fil=gl.NEAREST,wrap=gl.REPEAT){const t=gl.createTexture();allTex.push(t);gl.bindTexture(gl.TEXTURE_2D,t);const lv=fil===gl.LINEAR_MIPMAP_LINEAR?Math.floor(Math.log2(Math.max(w,h)))+1:1;gl.texStorage2D(gl.TEXTURE_2D,lv,fmt,w,h);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,fil);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,fil===gl.NEAREST?fil:gl.LINEAR);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,wrap);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,wrap);return t}
+function fbo(ts){const f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);ts.forEach((t,i)=>gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0+i,gl.TEXTURE_2D,t,0));gl.drawBuffers(ts.map((_,i)=>gl.COLOR_ATTACHMENT0+i));if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){const em='FRAMEBUFFER incompleto: status '+gl.checkFramebufferStatus(gl.FRAMEBUFFER)+' (texturas '+ts.length+')';dl(em);window.__show(em);throw new Error(em)};return f}
+cv.addEventListener('webglcontextlost',e=>{e.preventDefault();document.getElementById('hud').textContent='A GPU travou com essa quantidade. Recarregue a página.'});
+const vao=gl.createVertexArray();gl.bindVertexArray(vao);
+const mulberry=a=>()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+const gauss=r=>Math.sqrt(-2*Math.log(r()+1e-9))*Math.cos(6.2832*r());
+const wrap=d=>d-Math.round(d);
+
+// ---------- nuvem inicial: ruído de valor periódico ----------
+const _g=(()=>{const r=mulberry(1234);return Array.from({length:24*24},()=>r())})();const _sm=t=>t*t*(3-2*t);
+const vnp=(x,y,F)=>{x*=F;y*=F;const xi=Math.floor(x),yi=Math.floor(y),fx=_sm(x-xi),fy=_sm(y-yi);const g=(i,j)=>_g[((j%F+F)%F)*24+((i%F+F)%F)];return(g(xi,yi)*(1-fx)+g(xi+1,yi)*fx)*(1-fy)+(g(xi,yi+1)*(1-fx)+g(xi+1,yi+1)*fx)*fy};
+function cloud(x,y){let v=0,a=.5,F=3,s=0;for(let o=0;o<4;o++){v+=a*vnp(x+o*.31,y-o*.17,F);s+=a;F*=2;a*=.5}v/=s;return .025+Math.pow(Math.max(v-.36,0)*4.2,2.2)}
+
+// ---------- estrelas (CPU, precisão dupla); slots fixos ----------
+let MACRO_OK=!!(dynG&&drawG&&bgG&&mixP);if(!MACRO_OK)dl('escala de galáxias DESLIGADA (shader falhou); rodando só a escala de estrelas');let HM,HMF,HX,HXF,SG,SFG,DtG,DFG,siG=0,stepG=0,GB=[],SS,SF,H,HF,Dt,DF,CT,CF,si=0,step=0,qT,qF;
+let stars=[],cs=1,MPp=5e-12;const Dbuf=new Float32Array(DG*DG*4),Cbuf=new Float32Array(NS*4);
+const EV=[];let prevRB=0,spawnT=-1e9,nPN=0,curSN=-1,snStep0=-1e9,lastSN=-1e9,lastRB=0,seedU=1,nSN=0,nBH=0,nNS=0;const rs=mulberry(4242);
+const cu=x=>x*cs;
+const gmass=s=>!s.on?0:MPp*(s.base+((s.state==='ms'||s.state==='bh')?s.count:0));
+function spawnStar(x,y,vx,vy){
+  const slot=stars.findIndex(s=>!s.on);if(slot<0&&stars.length>=NS-8)return;
+  const u=rs(),target=cu(Math.min(TMIN*Math.pow(1-u,-1/1.35),14000));
+  const s={on:1,x,y,vx,vy,count:0,base:cu(110),target,age:0,state:'ms',eps:.004,cap:.0045,born:step,life:0,rem:'ns'};
+  s.massive=target>=cu(2200);s.life=s.massive?700+1500*Math.pow(cu(2200)/target,1.7):3200+2600*rs();{const ci=Math.floor(x*DG),cj=Math.floor(y*DG);let nl=0;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)nl+=Dbuf[(((cj+dy+DG)%DG)*DG+((ci+dx+DG)%DG))*4];s.pk=Math.min(1,(target+s.base)/Math.max(nl*1.5,1))}s.prevCount=0;
+  if(slot<0)stars.push(s);else stars[slot]=s;EV.push({step,t:'born',x:+x.toFixed(3),y:+y.toFixed(3),target:Math.round(target/cs)});
+}
+function lifeCycle(){
+  const I=Math.max(1,step-prevRB);prevRB=step;const avg0=N/(DG*DG);
+  stars.forEach((s,i)=>{if(s.on)s.count=Cbuf[i*4]});
+  stars.forEach((s,i)=>{if(!s.on)return;
+    if(s.state==='ms'){s.age=step-s.born;
+      let nl=0;{const ci=Math.floor(s.x*DG),cj=Math.floor(s.y*DG);for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)nl+=Dbuf[(((cj+dy+DG)%DG)*DG+((ci+dx+DG)%DG))*4]}
+      const rate=Math.max((s.count-s.prevCount)/I,nl*.1,.05);s.prevCount=s.count;
+      const quota=Math.max(s.target-s.count,0);s.cap=quota>0?.0045:0;s.pk=Math.min(1,quota/(rate*Math.max(I,8)))}
+    else if(s.state==='bh'){s.cap=s.count<cu(1200)?.003:0;s.pk=1}
+    else if(s.state==='ns'&&step-s.remAt>1800){s.on=0}});
+  stars.forEach((s,i)=>{if(!s.on||s.state!=='ms')return;
+    if(!window.NOSN&&s.age>s.life&&curSN<0&&step-lastSN>(s.massive?700:150)){curSN=i;snStep0=step+2;lastSN=step;s.kind=s.massive?'sn':'pn';
+      EV.push({step,t:s.kind,x:+s.x.toFixed(3),y:+s.y.toFixed(3),mass:Math.round((s.count+s.base)/cs)});s.state='sn';s.cap=0;s.snmass=s.base+s.count;s.rem=s.kind==='sn'&&s.snmass>cu(6200)?'bh':'ns';s.count=0;}});
+  const cur=curSN>=0?stars[curSN]:null;
+  if(cur&&step-snStep0>(cur.kind==='sn'?1300:400)){const s=cur;s.base=Math.max(cu(40),s.snmass*(s.rem==='bh'?.22:s.kind==='sn'?.08:.3));s.state=s.rem;s.remAt=step;if(s.rem==='bh'){s.cap=.003;s.pk=1;nBH++}else{s.cap=0;nNS++}curSN=-1;if(s.kind==='sn')nSN++;else nPN++}
+  // formação: pico de densidade suavizado acima do limiar, fora do raio de estrelas existentes
+  const avg=N/(DG*DG);let best=0,bi=-1;const blk=new Uint8Array(DG*DG);
+  for(const s of stars){if(!s.on)continue;const R=Math.ceil(.03*DG),ci=Math.floor(s.x*DG),cj=Math.floor(s.y*DG);for(let dy=-R;dy<=R;dy++)for(let dx=-R;dx<=R;dx++)if(dx*dx+dy*dy<=R*R)blk[(((cj+dy+DG)%DG)*DG+((ci+dx+DG)%DG))]=1}
+  for(let j=0;j<DG;j++)for(let i=0;i<DG;i++){if(blk[j*DG+i])continue;let c=0;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)c+=Dbuf[(((j+dy+DG)%DG)*DG+((i+dx+DG)%DG))*4];c/=9;if(c>best){best=c;bi=j*DG+i}}
+  if(bi>=0&&best>THR*avg&&step-spawnT>40){spawnT=step;const j=(bi/DG)|0,i=bi%DG;let sx=0,sy=0,sw=0,vx=0,vy=0;
+    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const k=(((j+dy+DG)%DG)*DG+((i+dx+DG)%DG))*4,w=Dbuf[k];sx+=w*(i+dx+.5);sy+=w*(j+dy+.5);sw+=w;vx+=Dbuf[k+1];vy+=Dbuf[k+2]}
+    spawnStar(((sx/sw)/DG+1)%1,((sy/sw)/DG+1)%1,vx/Math.max(sw,1)/400,vy/Math.max(sw,1)/400)}
+}
+function stepStars(){
+  const n=stars.length,A=stars.map(()=>[0,0]);
+  for(let i=0;i<n;i++){const b=stars[i];if(!b.on)continue;for(let j=0;j<n;j++){if(i===j)continue;const c=stars[j];if(!c.on)continue;const m=gmass(c);if(m<=0)continue;
+    const dx=wrap(c.x-b.x),dy=wrap(c.y-b.y),r2=dx*dx+dy*dy+b.eps*b.eps+c.eps*c.eps,inv=m/(r2*Math.sqrt(r2));A[i][0]+=dx*inv;A[i][1]+=dy*inv}}
+  stars.forEach((b,i)=>{if(!b.on||b.pin)return;b.vx+=A[i][0];b.vy+=A[i][1];b.x=(b.x+b.vx+1)%1;b.y=(b.y+b.vy+1)%1});
+}
+
+function makeGas(r){
+  const S0=new Float32Array(N*4),S1=new Float32Array(N*4);
+  for(let i=0;i<N;i++){let x,y;for(;;){x=r();y=r();if(r()<cloud(x,y)/3.5)break}
+    const v0=.0004;S0[i*4]=x;S0[i*4+1]=y;S0[i*4+2]=v0*Math.sin(6.2832*2*y+1.3)+gauss(r)*5e-5;S0[i*4+3]=v0*Math.sin(6.2832*2*x+.4)+gauss(r)*5e-5;
+    S1[i*4]=0;S1[i*4+1]=.5+r()*.8;S1[i*4+2]=r();S1[i*4+3]=0}
+  return [S0,S1];
+}
+const circ=(m,eps,r)=>Math.sqrt(m*r*r/Math.pow(r*r+eps*eps,1.5));
+function makeMacroState(r){
+  GB=[];const eps=.03,w2=(2*Math.PI/700)**2,GM=w2*Math.pow(.06*.06+eps*eps,1.5);
+  const sep=Math.hypot(.4,.22),vrel=Math.sqrt(4*GM/sep)*.75;
+  GB.push({x:.30,y:.40,vx:vrel*.5*.92,vy:vrel*.5*(.39+.18),m:GM,eps,halo:1,Rd:.1,rmax:.3,n:.5,arm:1});
+  GB.push({x:.70,y:.62,vx:-vrel*.5*.92,vy:-vrel*.5*(.39-.18),m:GM*.9,eps,halo:1,Rd:.085,rmax:.25,n:.5,arm:-1});
+  {const m0=GB[0].m,m1=GB[1].m,Px=m0*GB[0].vx+m1*GB[1].vx,Py=m0*GB[0].vy+m1*GB[1].vy,M=m0+m1;GB.forEach(b=>{b.vx-=Px/M;b.vy-=Py/M})}
+  const tot=GB.reduce((a,b)=>a+b.n,0);const S0=new Float32Array(N*4),S1=new Float32Array(N*4);
+  for(let i=0;i<N;i++){let u=r()*tot,b=GB[0];for(const d of GB){if(u<d.n){b=d;break}u-=d.n}
+    let rad,ang;for(;;){const bulge=r()<.16;if(bulge)rad=Math.abs(gauss(r))*b.Rd*.2;else rad=-b.Rd*Math.log(1-r()*.99);if(rad>b.rmax)continue;ang=r()*6.2832;
+      if(!bulge&&b.arm){const phase=b.arm*2.8*Math.log(rad/b.Rd+.3);if(r()<.5*(1+.8*Math.cos(2*(ang-phase))))break}else break}
+    const x=b.x+rad*Math.cos(ang),y=b.y+rad*Math.sin(ang),vc=circ(b.m,b.eps,rad)*(1+.04*gauss(r)),sg=b.arm<0?-1:1;
+    S0[i*4]=(x+1)%1;S0[i*4+1]=(y+1)%1;S0[i*4+2]=b.vx-vc*Math.sin(ang)*sg+gauss(r)*vc*.03;S0[i*4+3]=b.vy+vc*Math.cos(ang)*sg+gauss(r)*vc*.03;
+    S1[i*4]=b.arm>0?0:1;S1[i*4+1]=.5+r()*.8;S1[i*4+2]=r();S1[i*4+3]=rad/b.Rd}
+  return [S0,S1]}
+function initMacro(sd){const r=mulberry(sd+101);const [a,b]=makeMacroState(r);
+  const mk=()=>[tex(SZ,SZ,gl.RGBA32F),tex(SZ,SZ,gl.RGBA32F)];SG=[mk(),mk()];SFG=SG.map(fbo);
+  const up=(t,d)=>{gl.bindTexture(gl.TEXTURE_2D,t);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,SZ,SZ,gl.RGBA,gl.FLOAT,d)};
+  up(SG[0][0],a);up(SG[0][1],b);up(SG[1][1],b);DtG=tex(DG,DG,gl.RGBA16F,gl.LINEAR_MIPMAP_LINEAR);DFG=fbo([DtG]);siG=0;stepG=0}
+function stepBodiesG(){const n=GB.length,A=GB.map(()=>[0,0]);
+  for(let i=0;i<n;i++)for(let j=0;j<n;j++){if(i===j)continue;const b=GB[i],c=GB[j];const dx=wrap(c.x-b.x),dy=wrap(c.y-b.y);
+    const r2=dx*dx+dy*dy+(b.eps*b.eps+c.eps*c.eps);const inv=c.m/(r2*Math.sqrt(r2));A[i][0]+=dx*inv;A[i][1]+=dy*inv;
+    const g=Math.exp(-(dx*dx+dy*dy)/(2*.06*.06));A[i][0]-=.0008*(b.vx-c.vx)*g;A[i][1]-=.0008*(b.vy-c.vy)*g}
+  GB.forEach((b,i)=>{b.vx+=A[i][0];b.vy+=A[i][1];b.x=(b.x+b.vx+1)%1;b.y=(b.y+b.vy+1)%1})}
+const BDg=new Float32Array(16);
+function simStepG(){stepBodiesG();GB.forEach((b,i)=>{BDg[i*4]=b.x;BDg[i*4+1]=b.y;BDg[i*4+2]=b.m;BDg[i*4+3]=b.eps*b.eps});
+  const S=SG[siG];gl.bindFramebuffer(gl.FRAMEBUFFER,SFG[1-siG]);gl.viewport(0,0,SZ,SZ);gl.useProgram(dynG);T(dynG,0,S[0],'S0');T(dynG,1,S[1],'S1');
+  gl.uniform4fv(dynG.u.BD,BDg);gl.uniform1i(dynG.u.nb,GB.length);gl.uniform1f(dynG.u.dt,1);gl.drawArrays(gl.TRIANGLES,0,3);siG=1-siG;stepG++}
+function drawMacro(t,vm){const S=SG[siG],zm=minZoom();
+  gl.bindFramebuffer(gl.FRAMEBUFFER,DFG);gl.viewport(0,0,DG,DG);gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
+  gl.useProgram(depP);T(depP,0,S[0],'S0');T(depP,1,S[1],'S1');gl.uniform1i(depP.u.SZ,SZ);gl.drawArrays(gl.POINTS,0,N);
+  gl.bindTexture(gl.TEXTURE_2D,DtG);gl.generateMipmap(gl.TEXTURE_2D);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,HMF);gl.viewport(0,0,VW,VH);gl.disable(gl.BLEND);
+  gl.useProgram(bgG);gl.uniform2f(bgG.u.center,vm.cx,vm.cy);gl.uniform2f(bgG.u.res,VW,VH);gl.uniform1f(bgG.u.zoom,vm.zoom);gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);gl.useProgram(drawG);T(drawG,0,S[0],'S0');T(drawG,1,S[1],'S1');T(drawG,2,DtG,'D');gl.uniform1i(drawG.u.SZ,SZ);
+  gl.uniform2f(drawG.u.center,vm.cx,vm.cy);gl.uniform1f(drawG.u.zoom,vm.zoom);gl.uniform1f(drawG.u.asp,VH/VW);gl.uniform1f(drawG.u.avg,Math.max(N/(DG*DG),.5));gl.uniform1f(drawG.u.bmul,+Q.get('gb')||4);
+  gl.uniform1f(drawG.u.psz,Math.max(1.5,1.1*Math.sqrt(vm.zoom/zm)*VH/900));gl.drawArrays(gl.POINTS,0,N);
+  if(window.SNFX&&SNFX.on&&SNFX.P&&!SNFX.nM)drawEj(vm.cx,vm.cy,vm.zoom,.5+(SNFX.x-.5)/ZC,.5+(SNFX.y-.5)/ZC,SNFX.R/ZC*(SNFX.ms||1),SNFX.amp*(SNFX.mk||1),SNFX.P,SNFX.age,1.8);
+  gl.disable(gl.BLEND)}
+function init(sd){
+  allTex.splice(0).forEach(t=>gl.deleteTexture(t));SZ=1<<(LOGN>>1);N=SZ*SZ;cs=N/262144;MPp=5e-12/cs;
+  stars=[];prevRB=0;spawnT=-1e9;nPN=0;curSN=-1;snStep0=-1e9;lastSN=-1e9;lastRB=0;nSN=0;nBH=0;nNS=0;
+  const r=mulberry(sd);const [a,b]=makeGas(r);
+  const mk=()=>[tex(SZ,SZ,gl.RGBA32F),tex(SZ,SZ,gl.RGBA32F)];SS=[mk(),mk()];SF=SS.map(fbo);
+  const up=(t,d)=>{gl.bindTexture(gl.TEXTURE_2D,t);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,SZ,SZ,gl.RGBA,gl.FLOAT,d)};
+  up(SS[0][0],a);up(SS[0][1],b);up(SS[1][1],b);
+  Dt=tex(DG,DG,gl.RGBA16F,gl.LINEAR_MIPMAP_LINEAR);DF=fbo([Dt]);CT=tex(NS,1,hasFB?gl.RGBA32F:gl.RGBA16F);CF=fbo([CT]);
+  H=tex(VW,VH,gl.RGBA16F,gl.LINEAR_MIPMAP_LINEAR,gl.CLAMP_TO_EDGE);HF=fbo([H]);HM=tex(VW,VH,gl.RGBA16F,gl.LINEAR_MIPMAP_LINEAR,gl.CLAMP_TO_EDGE);HMF=fbo([HM]);HX=tex(VW,VH,gl.RGBA16F,gl.LINEAR_MIPMAP_LINEAR,gl.CLAMP_TO_EDGE);HXF=fbo([HX]);initMacro(sd);si=0;step=0;qT=performance.now();qF=0;
+  // primeiro mapa de densidade
+  gl.bindFramebuffer(gl.FRAMEBUFFER,DF);gl.viewport(0,0,DG,DG);gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
+  gl.useProgram(depP);T(depP,0,SS[0][0],'S0');T(depP,1,SS[0][1],'S1');gl.uniform1i(depP.u.SZ,SZ);gl.drawArrays(gl.POINTS,0,N);gl.disable(gl.BLEND);gl.bindTexture(gl.TEXTURE_2D,Dt);gl.generateMipmap(gl.TEXTURE_2D);
+}
+window.__resizeHook=()=>{[H,HM,HX].forEach(t=>gl.deleteTexture(t));H=tex(VW,VH,gl.RGBA16F,gl.LINEAR_MIPMAP_LINEAR,gl.CLAMP_TO_EDGE);HF=fbo([H]);HM=tex(VW,VH,gl.RGBA16F,gl.LINEAR_MIPMAP_LINEAR,gl.CLAMP_TO_EDGE);HMF=fbo([HM]);HX=tex(VW,VH,gl.RGBA16F,gl.LINEAR_MIPMAP_LINEAR,gl.CLAMP_TO_EDGE);HXF=fbo([HX])};
+function T(p,u,t,n){gl.activeTexture(gl.TEXTURE0+u);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(p.u[n],u)}
+let view={cx:.5,cy:.5,zoom:+Q.get('z')||Math.min(1,VW/VH)};
+const minZoom=()=>Math.min(1,VW/VH);
+function onResize(){if(Q.get('w'))return;VW=Math.min(innerWidth*devicePixelRatio|0,1920);VH=Math.min(innerHeight*devicePixelRatio|0,1920);cv.width=VW;cv.height=VH;window.__resizeHook();view.zoom=Math.max(view.zoom,minZoom())}
+addEventListener('resize',onResize);
+const BDa=new Float32Array(NS*4),BRa=new Float32Array(NS),PKa=new Float32Array(NS);let erase={on:0,x:0,y:0};
+let SNP=null,snKey=null;const EJN=+Q.get('ejn')||(Q.get('render')?300000:(COARSE?40000:160000));
+function makeSN(seed){const r=mulberry((seed|0)+917);const rg=(a,b)=>a+(b-a)*r();const fs=[2,3,4,5,6,7,8];for(let i=fs.length-1;i>0;i--){const j=(r()*(i+1))|0;[fs[i],fs[j]]=[fs[j],fs[i]]}
+  const asym=rg(.6,1.6),nj=r()<.6?(r()<.5?1:2):0,ja=r()*6.2832,bip=r()<.6;
+  const pals=[[[1,.32,.06],[.05,.8,.7],[.9,.1,.5]],[[.2,.45,1.2],[1,.15,.4],[1,.65,.1]],[[.15,.3,1.2],[.9,.12,.15],[.3,.9,.6]],[[1,.5,.08],[.65,.12,.9],[.1,.75,1]]];
+  const P={SA:[rg(.02,.34)*asym,rg(.02,.22)*asym,rg(.01,.12)*asym,rg(.0,.06)*asym],SF:fs.slice(0,4),SB:[r()*6.28,r()*6.28,r()*6.28,r()*6.28],
+   SJ:[ja,nj>=1?rg(.5,1.2):0,bip?ja+3.1416+(r()-.5)*.4:r()*6.28,nj>=2||(nj==1&&bip)?rg(.4,1.0):0],
+   SK:[rg(.14,.4),rg(-1.4,1.4)*(r()<.5?1:.3),Math.round(rg(5,22)),rg(.1,.5)],kick:[(r()-.5)*.4,(r()-.5)*.4],shell:rg(.45,1.1),pal:pals[(r()*4)|0],sd:r()*50};
+  P.pj=Math.min(.45,(P.SJ[1]+P.SJ[3])*.28);return P}
+function snParams(){if(curSN<0||!stars[curSN])return null;if(snKey!==snStep0){snKey=snStep0;SNP=makeSN(window.__snSeed!=null?window.__snSeed:snStep0*13+Math.round(stars[curSN].x*1e5))}return SNP}
+const SNZ={SA:[0,0,0,0],SF:[2,3,4,5],SB:[0,0,0,0],SJ:[0,0,0,0],SK:[.3,0,8,0]};
+function setSNU(pr,P){const q=P||SNZ;for(const k of ['SA','SF','SB','SJ','SK'])if(pr.u[k])gl.uniform4fv(pr.u[k],q[k])}
+function simStep(){
+  stepStars();
+  const snT=curSN>=0?step-snStep0:-1;
+  for(let i=0;i<NS;i++){const b=stars[i];if(b&&b.on){BDa[i*4]=b.x;BDa[i*4+1]=b.y;BDa[i*4+2]=b.state==='sn'?MPp*b.base*.3:gmass(b);BDa[i*4+3]=b.eps*b.eps;BRa[i]=b.cap;PKa[i]=b.pk===undefined?1:b.pk}else{BDa[i*4+2]=0;BRa[i]=0;PKa[i]=0}}
+  const S=SS[si];gl.bindFramebuffer(gl.FRAMEBUFFER,SF[1-si]);gl.viewport(0,0,SZ,SZ);gl.useProgram(dynU);
+  T(dynU,0,S[0],'S0');T(dynU,1,S[1],'S1');T(dynU,2,Dt,'D');gl.uniform4fv(dynU.u.BD,BDa);gl.uniform1fv(dynU.u.BR,BRa);gl.uniform1fv(dynU.u.PK,PKa);gl.uniform1f(dynU.u.dt,1);gl.uniform1f(dynU.u.gk,GK);gl.uniform1f(dynU.u.avg,Math.max(N/(DG*DG),.5));gl.uniform1f(dynU.u.seed,step&1023);
+  const ts=Math.max(snT,1),Rs=.095*Math.pow(ts/700,.6),vs=.095*.6/700*Math.pow(ts/700,-.4),sp=curSN>=0?stars[curSN]:null,on=sp&&sp.kind==='sn'&&snT>=2&&snT<1200;
+  gl.uniform4f(dynU.u.SN,sp?sp.x:0,sp?sp.y:0,Rs,(sp&&sp.kind==='pn')?.0016:vs);gl.uniform1f(dynU.u.act,on?1:0);gl.uniform1f(dynU.u.rv,sp&&snT===2?curSN+1:0);
+  setSNU(dynU,snParams());gl.uniform1f(dynU.u.hdec,.996);gl.uniform1f(dynU.u.erOn,erase.on);gl.uniform3f(dynU.u.ER,erase.x,erase.y,.025);
+  gl.drawArrays(gl.TRIANGLES,0,3);si=1-si;step++;
+}
+const bbJS=k=>{const lerp=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t),sm=(a,b,x)=>{x=Math.min(1,Math.max(0,(x-a)/(b-a)));return x*x*(3-2*x)};
+  return lerp(lerp([1,.5,.28],[1,.88,.7],sm(0,.5,k)),[.6,.75,1.15],sm(.5,1,k))};
+const SPa=new Float32Array(16*4),SCa=new Float32Array(16*3),SP2=new Float32Array(NS*4),SC2=new Float32Array(NS*3);
+function starVis(b,i,t){let k,lum,m,col;
+  if(b.state==='ms'){m=Math.min(1,Math.max(0,Math.log(b.target/cu(250))/Math.log(60)));const f=Math.min(1,.35+.65*b.count/b.target);k=.12+.88*m;lum=(.12+2.6*m*m)*f*(1+.1*Math.sin(t*3+i*5));col=bbJS(k);
+    if(b.life<1e8){const left=b.life-b.age;if(left<250){const q=1-Math.max(left,0)/250;col=[col[0]+(1-col[0])*q,col[1]*(1-.45*q),col[2]*(1-.7*q)];lum*=1+.8*q;m=Math.min(1,m*(1+.3*q))}}}
+  else if(b.state==='sn'){const tt=Math.max(step-snStep0,0);const bigk=b.kind==='sn'?1:.12;lum=bigk*(3+55*Math.exp(-tt/40))+.5;m=b.kind==='sn'?1:.35;col=[1,.95,.9]}
+  else if(b.state==='bh'){lum=.3;m=.05;col=[1,.6,.3]}
+  else{lum=.7+.2*Math.sin(t*14+i);m=.2;col=[.6,.9,1.3]}
+  return [lum,m,col]}
+const PA=new Float32Array(160*4),PCa=new Float32Array(160*3);
+function hz(n){n=Math.imul(n^n>>>16,0x45d9f3b);n=Math.imul(n^n>>>16,0x45d9f3b);return((n^n>>>16)>>>0)/4294967296}
+function buildSystems(zr){let np=0;PA.fill(0);PCa.fill(0);const fadeA=Math.min(1,Math.max(0,(zr-5)/9));if(fadeA<=0)return 0;
+  const hx=.5*(VW/VH)/view.zoom,hy=.5/view.zoom;
+  for(let si_=0;si_<stars.length;si_++){const b=stars[si_];if(!b.on||b.state!=='ms')continue;
+    const dx=wrap(b.x-view.cx),dy=wrap(b.y-view.cy);if(Math.abs(dx)>hx+.03||Math.abs(dy)>hy+.03)continue;
+    const seed=si_*7919+(b.born|0)*31;const n=2+Math.floor(hz(seed)*5);
+    for(let k=0;k<n&&np<150;k++){const rW=.0030*(1+k*.62)*(.9+.2*hz(seed+k*17));const per=800*Math.pow(rW/.0035,1.5);const th=hz(seed+k*5+1)*6.283+(orbT===null?step:orbT)*6.283/per;
+      const orb=np;PA[np*4]=b.x;PA[np*4+1]=b.y;PA[np*4+2]=rW*view.zoom;PA[np*4+3]=fadeA;PCa[np*3]=-1;np++;
+      const type=k<2?0:k<n-1?1:2;const sz=type===1?.0011+.0008*hz(seed+k*3+2):type===0?.0004+.0003*hz(seed+k*3+2):.0007+.0004*hz(seed+k*3+2);
+      const cols=type===0?[[.75,.55,.4],[.65,.6,.55],[.85,.45,.3]]:type===1?[[.9,.7,.45],[.8,.6,.5],[.7,.8,.9]]:[[.5,.8,1.],[.6,.75,.95],[.75,.6,.9]];
+      const cc=cols[Math.floor(hz(seed+k*9)*3)];
+      PA[np*4]=(b.x+Math.cos(th)*rW+1)%1;PA[np*4+1]=(b.y+Math.sin(th)*rW+1)%1;PA[np*4+2]=Math.max(sz*view.zoom,.002)*fadeA;PA[np*4+3]=Math.atan2(-Math.sin(th),-Math.cos(th));
+      PCa[np*3]=cc[0];PCa[np*3+1]=cc[1];PCa[np*3+2]=cc[2];np++}}
+  return np}
+/*SYS3_BEGIN*/
+/* ===== sys3: sistema planetário feito só de partículas (gerado por semente) =====
+   Estrela (núcleo+corona), disco de poeira com sulcos abertos pelos planetas (kepleriano, cisalhamento),
+   cinturão de asteroides, planetas = esferas de partículas (rocha, gasoso, oceano, lava, gelo) com lado iluminado/escuro,
+   anéis, luas, rastros orbitais, companheira binária. Câmera 3D (azimute/elevação/foco) controlada por window.SYSCTL.
+   Unidades do sistema ("su"): planeta mais interno ≈ 1.35; mundo = su * SWL. */
+const SWL=.0007;
+const SY_BLOW=`uniform float snR,Lk,snH,snK;uniform vec4 snP;uniform vec3 hot0,hot1;
+void blow(inout vec3 p,float m,vec3 rv,out float heat,out float strip){heat=0.;strip=0.;if(snR<=0.)return;
+ float d=length(p);vec3 n=p/max(d,1e-3);
+ float Rf=snR*(1.+.3*sin(n.x*2.7+snP.x)*cos(n.y*3.1+snP.y)+.22*sin(n.z*2.3+snP.z)*(.5+.5*cos(n.x*4.+snP.w)));
+ float e=Rf-d;if(e<=0.)return;
+ float w=.28*Rf+.6;heat=exp(-e/w)*snH;strip=smoothstep(0.,1.,e/(.9*Rf+1.5));
+ float push=(1.-m)*e*(.55+.4*strip);
+ vec3 n2=normalize(n+rv*.55*strip*(1.-m*.5));
+ p=n2*(d+push);}
+`;
+const SY_V=`uniform vec2 sdl,res;uniform float zoom,SWL,grow,Bk,Tm;uniform vec4 cam;uniform vec3 foc;
+vec3 proj(vec3 p){p=(p-foc)*grow;float x=cam.x*p.x-cam.y*p.y;float y0=cam.y*p.x+cam.x*p.y;float y=y0*cam.w+p.z*cam.z;float dp=-y0*cam.z+p.z*cam.w;
+ vec2 d=sdl+vec2(x,y)*SWL;return vec3(d.x*2.*zoom*res.y/res.x,d.y*2.*zoom,dp);}
+float depv(vec3 v){float y0=cam.y*v.x+cam.x*v.y;return -y0*cam.z+v.z*cam.w;}
+vec3 orb(vec4 E,float M){float Ea=M;for(int i=0;i<5;i++)Ea=Ea-(Ea-E.y*sin(Ea)-M)/(1.-E.y*cos(Ea));
+ vec2 q=vec2(E.x*(cos(Ea)-E.y),E.x*sqrt(1.-E.y*E.y)*sin(Ea));float c=cos(E.z),s=sin(E.z);vec2 p=vec2(c*q.x-s*q.y,s*q.x+c*q.y);return vec3(p,p.y*sin(E.w));}
+float h31(vec3 p){p=fract(p*.3183099+.1);p*=17.;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}
+float vn(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);
+ return mix(mix(mix(h31(i),h31(i+vec3(1,0,0)),f.x),mix(h31(i+vec3(0,1,0)),h31(i+vec3(1,1,0)),f.x),f.y),mix(mix(h31(i+vec3(0,0,1)),h31(i+vec3(1,0,1)),f.x),mix(h31(i+vec3(0,1,1)),h31(i+vec3(1,1,1)),f.x),f.y),f.z);}
+float fbm(vec3 p){return .5*vn(p)+.25*vn(p*2.03+1.7)+.125*vn(p*4.1+3.1)+.0625*vn(p*8.3+5.);}
+vec3 tiltv(vec3 v,float t){float ct=cos(t),st=sin(t);return vec3(v.x,v.y*ct-v.z*st,v.y*st+v.z*ct);}
+const vec4 OFF=vec4(2.,2.,2.,1.);
+${RND}${SY_BLOW}`;
+const SY_FA=`flat in vec4 vc;out vec4 o;void main(){float d=length(gl_PointCoord-.5)*2.;float a=exp(-d*d*3.2)*(1.-smoothstep(.85,1.,d));o=vec4(vc.rgb*a,1.);}`;
+const SY_FS=`flat in vec4 vc;out vec4 o;void main(){float d=length(gl_PointCoord-.5)*2.;float a=(1.-smoothstep(.6,1.,d))*vc.a;o=vec4(vc.rgb*a,a);}`;
+// fundo de estrelas (espaço de tela)
+const syBg=progSafe(`uniform vec2 res;uniform float Bk,az;${RND}flat out vec4 vc;
+void main(){uint h=uint(gl_VertexID)*747796405u+17u;float u1=rnd(h),u2=rnd(h+1u),u3=rnd(h+2u),u4=rnd(h+3u);
+ float x=fract(u1+az*.012*(.3+u3))*2.-1.,y=u2*2.-1.;float b=pow(u3,5.)*.9+.05;vec3 c=mix(vec3(.7,.8,1.),vec3(1.,.85,.7),u4);
+ vc=vec4(c*b*Bk*.55,1.);gl_Position=vec4(x,y,0,1);gl_PointSize=1.2+2.2*pow(u3,8.);}`,SY_FA);
+// disco protoplanetário
+const syDisk=progSafe(`uniform vec4 PL[8];uniform int npl;uniform vec4 BELT,DK,SPI,DX;uniform vec3 dc0,dc1,scol;uniform float aRef,Pin,psz,ampK;${SY_V}flat out vec4 vc;
+void main(){uint id=uint(gl_VertexID);uint h=id*747796405u+91u*2891336453u;
+ float u1=rnd(h),u2=rnd(h+1u),u3=rnd(h+2u),u4=rnd(h+3u),u5=rnd(h+4u),u6=rnd(h+5u),u7=rnd(h+6u);
+ float rin=DK.x,rout=DK.y,form=DK.z,T=DK.w;
+ float r=rin+(rout-rin)*pow(u1,DX.x);bool belt=BELT.z>0.&&u6<BELT.z;
+ if(belt)r=BELT.x+BELT.y*(u1*2.-1.)*(.5+.5*u2);
+ float gapE=0.;
+ for(int k=0;k<8;k++){if(k>=npl)break;float a=PL[k].x,w=PL[k].y*form;float d=r-a;if(abs(d)<w&&u7<PL[k].z){float sg=u2<.5?-1.:1.;r=a+sg*w*(.95+.7*u3*u3);gapE=1.;}}
+ float P=Pin*pow(max(r,.4)/aRef,1.35);
+ float th=u4*6.2832+fract(T/P)*6.2832+(1.-form)*2.2*log(r/aRef);
+ float H=mix(.95,DX.y,smoothstep(0.,.75,form));float sph=sqrt(max(rout*rout-r*r,.0))*.85;float zk=mix(sph,H*r*(belt?1.6:1.)*(.6+.4*r/rout*2.),smoothstep(0.,.7,form));float z=(u5+u3-1.)*zk;
+ vec3 p=vec3(r*cos(th),r*sin(th),z);{float kk=smoothstep(0.,.7,form);float cz2=1.-2.*u5,ph2=u4*6.2832+th*.0,rr2=sqrt(1.-cz2*cz2);float Rc=rout*.6*pow(u1,.4)*(1.-.35*kk);vec3 pc=Rc*vec3(rr2*cos(ph2),rr2*sin(ph2),cz2);p=mix(pc,p,kk);}float ht=0.,st=0.;blow(p,.5*rnd(h+7u),vec3(rnd(h+8u),rnd(h+9u),rnd(h+10u))-.5,ht,st);vec3 q=proj(p);
+ float t=smoothstep(rin,rout,r);vec3 c=mix(dc0,dc1,t);if(belt)c=vec3(.75,.6,.48);
+ c=mix(c,mix(dc1,dc0,u6),.35)*(.5+1.0*u7);float pat=th-SPI.y*log(r/aRef)-T*6.2832/(Pin*3.);float arm=SPI.x>.5?(1.-SPI.z)+SPI.z*2.*(.5+.5*cos(SPI.x*pat)):1.;float br=ampK/(1.+r*.6)*arm;br*=1.+gapE*.25;if(belt)br*=1.5;
+ br*=smoothstep(rin*.8,rin*1.25,r)*(1.-.7*smoothstep(rout*.8,rout,r));
+ c=mix(c,mix(hot0,hot1,u6),min(1.,ht*1.3));br*=(1.+ht*2.4)*Lk*(1.-snK*st);
+ vc=vec4(c*br*Bk*(.4+.6*smoothstep(0.,1.,form)),1.);gl_Position=vec4(q.xy,0,1);gl_PointSize=psz*(1.+.9*u3);}`,SY_FA);
+// rastros orbitais
+const syTrail=progSafe(`uniform vec4 EL;uniform vec3 tc;uniform float M0,P,span,psz;${SY_V}flat out vec4 vc;
+void main(){uint id=uint(gl_VertexID);uint h=id*747796405u+5u*2891336453u;float u1=rnd(h),u2=rnd(h+1u),u3=rnd(h+2u);
+ float u=pow(u1,1.25);float M=M0+6.2832*Tm/P-u*span;vec3 p=orb(EL,M);p+=(vec3(u2,u3,rnd(h+3u))-.5)*.05;vec3 q=proj(p);
+ float a=(1.-u);a*=a;vc=vec4(tc*a*.55*Bk,1.);gl_Position=vec4(q.xy,0,1);gl_PointSize=psz*(.7+.9*(1.-u));}`,SY_FA);
+// estrela (núcleo granulado + corona)
+const syStar=progSafe(`uniform vec3 spos,scol;uniform float Rs,corona,kb,pre,flash;${SY_V}flat out vec4 vc;
+void main(){uint id=uint(gl_VertexID);uint h=id*747796405u+33u*2891336453u;float u1=rnd(h),u2=rnd(h+1u),u3=rnd(h+2u),u4=rnd(h+3u);
+ float cz=1.-2.*u1,phi=u2*6.2832;float rr=sqrt(1.-cz*cz);vec3 n=vec3(rr*cos(phi),rr*sin(phi),cz);
+ bool cor=u3<.35;float R=Rs;float gran=fbm(n*5.+Tm*.15)*.9+.35*sin(Tm*(1.7+pre*5.)+u4*30.)*(1.+pre*2.2);
+ vec3 c=scol;float br;
+ if(cor){R=Rs*(1.06+(-log(u4+.002))*.4*corona);br=.45/(1.+(R/Rs-1.)*5.);c=mix(scol,vec3(1.,.55,.3)*scol.r+scol*.4,.4);}
+ else{float dn=depv(n);if(dn<-.05){gl_Position=OFF;vc=vec4(0);return;}br=(1.5+1.2*gran)*(.4+.6*max(dn,0.));c=mix(scol,vec3(1.),.12);}
+ vec3 q2=proj(spos+n*R/grow);
+ if(!cor)c=mix(c,vec3(1.,.4,.12),pre*.85);c=mix(c,vec3(1.),flash*.8);br*=(1.+flash*5.)*(1.+.1*pre);
+ vc=vec4(c*br*Bk*kb,1.);gl_Position=vec4(q2.xy,0,1);gl_PointSize=cor?2.6:2.2;}`,SY_FA);
+// corpos esféricos (planetas, luas): esfera de partículas, opaca (oculta o que está atrás)
+const syBody=progSafe(`uniform vec3 bpos,L,c0,c1,c2,atm;uniform vec4 bp;uniform float brad,tilt,spin,psz,N,emis;${SY_V}flat out vec4 vc;
+float wd(float a,float b){float d=a-b;return d-6.2832*floor(d/6.2832+.5);}
+void main(){uint hh=uint(gl_VertexID)*747796405u+7u*2891336453u;float cz=1.-2.*rnd(hh),phi=rnd(hh+1u)*6.2832;float rr=sqrt(1.-cz*cz);vec3 n=vec3(rr*cos(phi),rr*sin(phi),cz);
+ float cs=cos(spin),sn=sin(spin);vec3 ns=vec3(n.x*cs-n.y*sn,n.x*sn+n.y*cs,n.z);vec3 wn=tiltv(ns,tilt);
+ float dn=depv(wn);if(dn<-.04){gl_Position=OFF;vc=vec4(0);return;}
+ float typ=bp.x,fq=bp.y,sd=bp.z;vec3 col;float em=0.;
+ if(typ<.5){float f=fbm(n*fq+sd),f2=fbm(n*fq*4.+sd*1.7);col=mix(c0,c1,smoothstep(.38,.64,f))*(.7+.6*f2);float ice=smoothstep(.84,.96,abs(n.z)+(f-.5)*.25);col=mix(col,vec3(.92,.96,1.),ice*.9);}
+ else if(typ<1.5){float lat=n.z;float w=fbm(vec3(n.x*2.,n.y*2.,lat*5.)+sd)-.5;float b=.5+.5*sin(lat*fq+w*4.);col=mix(c0,c1,b);
+  col=mix(col,c2,smoothstep(.55,.85,fbm(vec3(lat*13.,n.x*2.,n.y*2.)+sd*2.))*.55);
+  float lon=atan(n.y,n.x);vec2 s=vec2(wd(lon,sd*1.3)*1.6,(lat+.32)*3.2);col=mix(col,c2*1.15,exp(-dot(s,s)*2.2)*.8);}
+ else if(typ<2.5){float f=fbm(n*fq+sd);float m=smoothstep(.5,.56,f);col=mix(c0,c1,m)*(.8+.4*fbm(n*fq*5.+sd));float cl=smoothstep(.48,.78,fbm(n*fq*1.7+sd*2.+vec3(Tm*.03,0,0)));col=mix(col,vec3(1.),cl*.78);float ice=smoothstep(.86,.97,abs(n.z));col=mix(col,vec3(.95),ice*.9);}
+ else if(typ<3.5){float f=abs(fbm(n*fq+sd)-.5);float g=smoothstep(.07,.0,f);col=c0*(.7+.6*fbm(n*fq*3.));em=g;col=mix(col,c1*2.4,g);}
+ else{float f=fbm(vec3(n.x,n.y,n.z*3.)*fq+sd);col=mix(c0,c1,f)*(.8+.5*fbm(n*fq*6.+sd));float cr=smoothstep(.55,.4,abs(fbm(n*fq*2.+sd*3.)-.5)*2.);col*=1.-.3*cr;}
+ float ndl=dot(wn,L);float term=smoothstep(-.1,.45,ndl);float lit=.035+2.3*term;
+ float rim=pow(1.-clamp(dn,0.,1.),3.);col=col*lit+atm*rim*(.12+1.2*term)*step(.001,atm.r+atm.g+atm.b)+col*em*2.;
+vec3 pw=bpos+wn*brad;float ht=0.,st=0.;blow(pw,min(.99,.82+brad*.1+.14*rnd(hh+2u)),vec3(rnd(hh+3u),rnd(hh+4u),rnd(hh+5u))-.5,ht,st);
+ col=mix(col,mix(hot0,hot1,rnd(hh+6u)),min(1.,ht*1.1))*(1.+ht*1.6)*Lk;
+ vec3 q=proj(pw);vc=vec4(col*Bk,Bk*(1.-.7*st*snK));gl_Position=vec4(q.xy,0,1);gl_PointSize=psz;}`,SY_FS);
+// anéis
+const syRing=progSafe(`uniform vec3 bpos,L,rc0,rc1;uniform vec4 RG;uniform float brad,tilt,half_,psz,sd;${SY_V}flat out vec4 vc;
+void main(){uint id=uint(gl_VertexID);uint h=id*747796405u+61u*2891336453u;float u1=rnd(h),u2=rnd(h+1u),u3=rnd(h+2u),u4=rnd(h+3u);
+ float r=RG.x+(RG.y-RG.x)*u1;float band=.5+.5*sin(r*RG.z+sd)*sin(r*RG.z*.37+sd*2.);float gap=smoothstep(.12,.3,band);
+ if(u2>gap){gl_Position=OFF;vc=vec4(0);return;}
+ float th=u3*6.2832+Tm*.08/r;vec3 lo=tiltv(vec3(r*cos(th),r*sin(th),0.)*brad,tilt);float dd=depv(lo);
+ if((half_<.5&&dd>=0.)||(half_>.5&&dd<0.)){gl_Position=OFF;vc=vec4(0);return;}
+ float sh=1.;float ld=dot(lo,L);if(ld<0.&&length(lo-L*ld)<brad)sh=.07;
+ vec3 c=mix(rc0,rc1,u4)*(.6+.8*band)*sh;vec3 pw=bpos+lo;float ht=0.,st=0.;blow(pw,.3+.4*u4,vec3(rnd(h+4u),rnd(h+5u),rnd(h+6u))-.5,ht,st);c=mix(c,mix(hot0,hot1,u4),min(1.,ht*1.2))*(1.+ht*1.6)*Lk;
+ vec3 q=proj(pw);vc=vec4(c*1.7*Bk,.62*Bk*(1.-.7*st*snK));gl_Position=vec4(q.xy,0,1);gl_PointSize=psz;}`,SY_FS);
+
+const syGlow=progSafe(`uniform vec3 bpos,gc;uniform float gsz;${SY_V}flat out vec4 vc;void main(){vec3 q=proj(bpos);vc=vec4(gc*Bk,1.);gl_Position=vec4(q.xy,0,1);gl_PointSize=gsz;}`,SY_FA);
+// ---------- geração procedural ----------
+const SYG={};
+const PAL={rock:[[[.5,.34,.24],[.82,.62,.42],[.35,.3,.28]],[[.42,.44,.5],[.72,.74,.78],[.3,.3,.33]],[[.55,.42,.22],[.85,.7,.45],[.4,.3,.2]],[[.5,.25,.2],[.8,.45,.3],[.3,.2,.18]]],
+ gas:[[[.92,.72,.46],[.62,.4,.27],[.95,.9,.74]],[[.3,.62,.74],[.62,.86,.92],[.92,.97,1]],[[.7,.44,.7],[.93,.72,.84],[.5,.3,.55]],[[.86,.6,.26],[.52,.33,.2],[.96,.86,.55]],[[.8,.55,.45],[.95,.85,.7],[.6,.25,.2]]],
+ ice:[[[.55,.75,.95],[.3,.5,.85],[.85,.93,1]],[[.62,.88,.9],[.35,.7,.78],[.9,.98,1]]],ocean:[[[.04,.18,.5],[.3,.5,.22],[.4,.65,1]],[[.05,.25,.4],[.55,.45,.28],[.4,.7,.95]]],lava:[[[.07,.04,.04],[1,.28,.04],[1,.5,.2]]]};
+function genSystem(seed){const r=mulberry((seed*2654435761|0)^0x9e3779b9);const rg=(a,b)=>a+(b-a)*r();const pick=a=>a[Math.floor(r()*a.length)%a.length];
+  const tr=r();const star=tr<.36?{k:'anã vermelha',col:[1,.3,.1],Rs:.36}:tr<.72?{k:'amarela',col:[1,.78,.45],Rs:.48}:tr<.9?{k:'azul',col:[.5,.72,1.4],Rs:.62}:{k:'laranja',col:[1,.5,.16],Rs:.55};
+  const bin=r()<.32;let comp=null;if(bin){const cc=pick([[1,.4,.15],[.7,.85,1.3],[1,.85,.6]]);comp={a:rg(.7,1.0),col:cc,Rs:star.Rs*rg(.45,.75),P:rg(2.2,3.6),M0:r()*6.28,e:0,w:0,inc:0}}
+  const a0=bin?2.5:1.35,ratio=rg(1.38,1.58),n=3+Math.floor(r()*5),frost=a0*rg(2.4,3.8);const Pin=rg(3.8,4.8);const planets=[];
+  for(let k=0;k<n;k++){const a=a0*Math.pow(ratio,k)*(1+rg(-.05,.05));let type,rad,pal;
+    if(a<frost){const q=r();type=(q<.16&&a<a0*1.9)?3:q<.42?2:0;rad=rg(.15,.28)}else{type=r()<.62?1:4;rad=type===1?rg(.42,.8):rg(.28,.45)}
+    rad=Math.min(rad,.2*a*(ratio-1));
+    pal=type===1?pick(PAL.gas):type===4?pick(PAL.ice):type===2?pick(PAL.ocean):type===3?PAL.lava[0]:pick(PAL.rock);
+    const e=rg(0,.1),tilt=rg(0,.7),ringP=type===1?.42:type===4?.3:type===0?.04:0;
+    const P=Pin*Math.pow(a/a0,1.35);const p={a,e,w:r()*6.28,inc:rg(-.05,.05),M0:r()*6.28,P,rad,type,c0:pal[0],c1:pal[1],c2:pal[2]||[1,1,1],fq:type===1?rg(5,11):rg(1.6,3.4),seed:r()*40,tilt,spin:rg(.22,.8)*(r()<.2?-1:1)*(type===1?1.4:1),
+      atm:type===2?[.35,.6,1]:type===1||type===4?pal[2].map(v=>v*.55):type===0?[.4,.45,.5].map(v=>v*.25):[0,0,0],ring:null,moons:[]};
+    if(r()<ringP){const ri=rg(1.35,1.6),ro=Math.min(ri+rg(.4,.9),Math.max(ri+.3,.42*a*(ratio-1)/rad));p.ring={ri,ro,fr:rg(26,60),sd:r()*20,c0:type===4?[.7,.85,.95]:pick([[.85,.75,.58],[.75,.65,.55],[.9,.85,.75]]),c1:type===4?[.45,.65,.85]:pick([[.55,.45,.35],[.65,.55,.5]])}}
+    const nm=type===1?Math.floor(r()*4):type===4?Math.floor(r()*3):type===2?Math.floor(r()*2.2):r()<.25?1:0;let rEdge=p.ring?p.ring.ro:1.8;
+    for(let m=0;m<nm;m++){const mr=rEdge*rg(1.2,1.5);rEdge=mr+rg(.4,.8);if(mr*rad>.45*a*(ratio-1))break;const mt=r()<.65?0:4;const mp=mt?PAL.ice[0]:pick(PAL.rock);
+      p.moons.push({r:mr*rad,rad:Math.min(rad*.4,rg(.07,.15)),P:rg(2.2,6.5)*(.6+m*.45),ph:r()*6.28,type:mt,c0:mp[0],c1:mp[1],c2:mp[2]||[1,1,1],fq:rg(2,4),seed:r()*30})}
+    p.gap=Math.max(a*(.07+rad*.1),rad*2+a*e);p.gapK=rg(.45,1);planets.push(p)}
+  let belt=null;if(n>=4&&r()<.6){const j=1+Math.floor(r()*(n-2));const a1=planets[j-1].a,a2=planets[j].a;belt={a:Math.sqrt(a1*a2),w:(a2-a1)*.13,amt:.2}}
+  const d1=pick([[.42,.56,.95],[.9,.42,.5],[.5,.82,.62],[.75,.62,.4]]);const d0=star.col.map((v,i)=>.6*v+.4*d1[i]);
+  const arms=r()<.7?2+Math.floor(r()*3):(r()<.5?1:0);return{star,comp,planets,belt,aRef:a0,Pin,rin:bin?1.7:rg(.6,1.1),spi:[arms,rg(.8,1.8)*(r()<.5?1:-1),rg(.5,.85),0],rexp:rg(1.2,2.2),H:rg(.03,.1),rout:planets[n-1].a*1.45+1.2,dust0:d0,dust1:d1,cache:new Map()}}
+function byKey(k){return SYG[k]||(SYG[k]=genSystem(k))}
+function sysFor(idx){const b=stars[idx];if(!b)return null;const key=idx*7919+(b.born|0)*31;let s=SYG[key];if(!s){s=SYG[key]=genSystem(key)}return s}
+function kepler(E,M){let Ea=M;for(let i=0;i<5;i++)Ea-=(Ea-E.e*Math.sin(Ea)-M)/(1-E.e*Math.cos(Ea));
+  const qx=E.a*(Math.cos(Ea)-E.e),qy=E.a*Math.sqrt(1-E.e*E.e)*Math.sin(Ea),c=Math.cos(E.w),s=Math.sin(E.w);const px=c*qx-s*qy,py=s*qx+c*qy;return[px,py,py*Math.sin(E.inc)]}
+const planetPos=(p,T)=>kepler(p,p.M0+6.2832*T/p.P);
+const tiltV=(v,t)=>{const c=Math.cos(t),s=Math.sin(t);return[v[0],v[1]*c-v[2]*s,v[1]*s+v[2]*c]};
+const sysZoomFor=Rsu=>.5*(VW/VH)/(Math.max(Rsu,.05)*SWL);
+const DKN=+Q.get('dkn')||(Q.get('render')?260000:(COARSE?50000:120000));
+function sy3Prep(zr){
+  const ctl=window.SYSCTL;let idx=-1,st=null;
+  const B=sm01(3.5,8,zr);if(B<=0)return null;
+  if(ctl&&ctl.on&&stars[ctl.star]){idx=ctl.star;st=stars[idx]}
+  else{let bd=1e9;stars.forEach((b,i)=>{if(!b.on||b.state!=='ms')return;const dx=wrap(b.x-view.cx),dy=wrap(b.y-view.cy),d=Math.hypot(dx,dy);if(d<bd){bd=d;idx=i}});st=stars[idx];if(!st||bd>.3*.5/view.zoom)return null}
+  if(!st||!st.on)return null;const sys=(ctl&&ctl.on&&ctl.seed!=null)?byKey(ctl.seed):sysFor(idx);if(!sys)return null;if(ctl&&ctl.on&&ctl.massive&&!sys._m){sys._m=1;sys.star={k:'massiva',col:[.4,.56,.95],Rs:.7};sys.comp=null}const tN=performance.now()/1000;
+  const c=ctl&&ctl.on?ctl:{};return{B,idx,st,sys,T:c.T!=null?c.T:tN,form:c.form!=null?c.form:1,grow:c.grow!=null?c.grow:(.3+.7*sm01(14,50,zr)),az:c.az!=null?c.az:.4+.04*tN,el:c.el!=null?c.el:.95,foc:c.foc||[0,0,0],bodyOnly:0,pre:c.pre||0,flash:c.flash||0,rem:c.rem||0,snR:c.snR||0,snH:c.snH!=null?c.snH:1,snK:c.snK!=null?c.snK:.6,snP:c.snP||[.3,1.1,2.2,.7],hot0:c.hot0||[1.15,.5,.22],hot1:c.hot1||[1.1,.85,.6],Lk:1+(c.flash||0)*3}}
+function sy3Cam(p,S){gl.uniform2f(p.u.sdl,wrap(S.st.x-view.cx),wrap(S.st.y-view.cy));gl.uniform2f(p.u.res,VW,VH);gl.uniform1f(p.u.zoom,view.zoom);gl.uniform1f(p.u.SWL,SWL);gl.uniform1f(p.u.grow,Math.max(S.grow,.02));gl.uniform1f(p.u.Bk,S.B);gl.uniform1f(p.u.Tm,S.T);
+  gl.uniform1f(p.u.snR,S.snR);gl.uniform1f(p.u.Lk,S.Lk);gl.uniform1f(p.u.snH,S.snH);gl.uniform1f(p.u.snK,S.snK);gl.uniform4fv(p.u.snP,S.snP);gl.uniform3fv(p.u.hot0,S.hot0);gl.uniform3fv(p.u.hot1,S.hot1);
+  gl.uniform4f(p.u.cam,Math.cos(S.az),Math.sin(S.az),Math.cos(S.el),Math.sin(S.el));gl.uniform3f(p.u.foc,S.foc[0],S.foc[1],S.foc[2])}
+const pxSu=S=>SWL*view.zoom*VH*Math.max(S.grow,.02);
+function sy3Draw(S){if(!syDisk||!syBody||!syStar||!syBg||!syRing||!syTrail)return;
+  const sys=S.sys,T=S.T,form=S.form,px=pxSu(S),ca=Math.cos(S.az),sa=Math.sin(S.az),ce=Math.cos(S.el),se=Math.sin(S.el);
+  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
+  gl.useProgram(syBg);gl.uniform2f(syBg.u.res,VW,VH);gl.uniform1f(syBg.u.Bk,S.B);gl.uniform1f(syBg.u.az,S.az);gl.drawArrays(gl.POINTS,0,700);
+  // disco
+  const PLa=new Float32Array(32);sys.planets.forEach((p,i)=>{if(i<8){PLa[i*4]=p.a;PLa[i*4+1]=p.gap;PLa[i*4+2]=p.gapK}});
+  gl.useProgram(syDisk);sy3Cam(syDisk,S);const dk=syDisk.u;gl.uniform4fv(dk.PL,PLa);gl.uniform1i(dk.npl,Math.min(8,sys.planets.length));
+  const bt=sys.belt;gl.uniform4f(dk.BELT,bt?bt.a:0,bt?bt.w:0,bt?bt.amt:0,0);gl.uniform4f(dk.DK,sys.rin,sys.rout,form,T);gl.uniform4fv(dk.SPI,sys.spi);gl.uniform4f(dk.DX,sys.rexp,sys.H,0,0);
+  gl.uniform3fv(dk.dc0,sys.dust0);gl.uniform3fv(dk.dc1,sys.dust1);gl.uniform3fv(dk.scol,sys.star.col);gl.uniform1f(dk.aRef,sys.aRef);gl.uniform1f(dk.Pin,sys.Pin);
+  const dsz=Math.min(3.8,Math.max(1.5,Math.sqrt(px/22)));gl.uniform1f(dk.psz,dsz);gl.uniform1f(dk.ampK,(+Q.get('dka')||.34)*(260000/DKN)*Math.min(2.2,.8+px/120)/Math.max(1,dsz*dsz/3));if(!((window.SYSDBG|0)&2))gl.drawArrays(gl.POINTS,0,DKN);
+  // rastros
+  gl.useProgram(syTrail);sy3Cam(syTrail,S);const tl=syTrail.u;
+  if(form>.55&&!(S.snR>0))for(const p of sys.planets){gl.uniform4f(tl.EL,p.a,p.e,p.w,p.inc);gl.uniform3fv(tl.tc,p.c1);gl.uniform1f(tl.M0,p.M0);gl.uniform1f(tl.P,p.P);gl.uniform1f(tl.span,p.a<3?1.1:.8);gl.uniform1f(tl.psz,Math.min(4,Math.max(1.4,px*p.rad*.12)));gl.drawArrays(gl.POINTS,0,1400)}
+  // corpos (ordenados por profundidade) + estrela(s)
+  const rs=sm01(.3,.95,form);const items=[];
+  const dpOf=v=>{const x=v[0]-S.foc[0],y=v[1]-S.foc[1],z=v[2]-S.foc[2];return-(sa*x+ca*y)*ce+z*se};
+  sys.planets.forEach(p=>{const pos=planetPos(p,T);items.push({k:'b',p,pos,rad:p.rad*rs,dp:dpOf(pos),spin:p.spin*T,tilt:p.tilt,type:p.type,c0:p.c0,c1:p.c1,c2:p.c2,atm:p.atm,fq:p.fq,seed:p.seed,ring:p.ring});
+    p.moons.forEach(m=>{const an=m.ph+6.2832*T/m.P,lo=tiltV([m.r*Math.cos(an),m.r*Math.sin(an),0],p.tilt),mp=[pos[0]+lo[0],pos[1]+lo[1],pos[2]+lo[2]];
+      items.push({k:'b',moon:1,p:m,pos:mp,rad:m.rad*rs,dp:dpOf(mp),spin:0,tilt:0,type:m.type,c0:m.c0,c1:m.c1,c2:m.c2,atm:[0,0,0],fq:m.fq,seed:m.seed,ring:null})})});
+  const starPos=[0,0,0];let cpos=null;if(sys.comp){const c=sys.comp;cpos=[c.a*Math.cos(6.2832*T/c.P+c.M0),c.a*Math.sin(6.2832*T/c.P+c.M0),0]}
+  items.push({k:'s',main:1,dp:0,pos:starPos,col:sys.star.col,Rs:sys.star.Rs});if(cpos)items.push({k:'s',dp:dpOf(cpos),pos:cpos,col:sys.comp.col,Rs:sys.comp.Rs});
+  items.sort((a,b)=>a.dp-b.dp);
+  for(const it of items){
+    if(it.k==='s'){gl.blendFunc(gl.ONE,gl.ONE);gl.useProgram(syStar);sy3Cam(syStar,S);const u=syStar.u;gl.uniform3fv(u.spos,it.pos);let col=it.col,Rs=it.Rs*(.55+.45*S.grow);if(it.main){Rs=Math.min(Rs*(1+S.pre*1.8)*(1+.05*S.pre*Math.sin(T*7.5)),sys.aRef*.9);if(S.rem>0){Rs=Rs*(1-S.rem)+.1*S.rem;col=[col[0]+(.6-col[0])*S.rem,col[1]+(.8-col[1])*S.rem,col[2]+(1.7-col[2])*S.rem]}gl.uniform1f(u.pre,S.pre);gl.uniform1f(u.flash,S.flash)}else{gl.uniform1f(u.pre,0);gl.uniform1f(u.flash,0)}gl.uniform3fv(u.scol,col);gl.uniform1f(u.Rs,Rs);gl.uniform1f(u.corona,1);{const rp=Rs*SWL*view.zoom*VH;const dens=5600/(3.14*rp*rp+1);gl.uniform1f(u.kb,Math.min(1,9/dens)*(1-.4*(it.main?S.pre:0))*(it.main?.55:1))}if(!((window.SYSDBG|0)&4))gl.drawArrays(gl.POINTS,0,16000);continue}
+    let Rpx=it.rad*S.grow*SWL*view.zoom*VH;if(Rpx<.05)continue;{const mn=it.moon?1.8:3.6;if(Rpx<mn){it.rad*=mn/Rpx;Rpx=mn}}
+    // fora da tela?
+    {const x=it.pos[0]-S.foc[0],y=it.pos[1]-S.foc[1],z=it.pos[2]-S.foc[2];const g=Math.max(S.grow,.02);const X=(ca*x-sa*y)*g*SWL,Y=((sa*x+ca*y)*se+z*ce)*g*SWL;const sx=wrap(S.st.x-view.cx)+X,sy=wrap(S.st.y-view.cy)+Y;
+      const ext=(it.ring?it.ring.ro*it.rad*3:it.rad*3)*g*SWL+.0004;if(Math.abs(sx*2*view.zoom*VH/VW)>1+ext*2*view.zoom*VH/VW||Math.abs(sy*2*view.zoom)>1+ext*2*view.zoom)continue}
+    const L=(()=>{const l=Math.hypot(...it.pos)||1;return[-it.pos[0]/l,-it.pos[1]/l,-it.pos[2]/l]})();
+    const N=Math.min(60000,Math.max(500,Math.round(Rpx*Rpx*7)));const psz=Math.max(1.7,Math.sqrt(3.14*Rpx*Rpx*2.6/(N/2)));
+    const setBody=p=>{sy3Cam(p,S);gl.uniform3fv(p.u.bpos,it.pos);gl.uniform3fv(p.u.L,L);gl.uniform1f(p.u.brad,it.rad);gl.uniform1f(p.u.tilt,it.tilt);gl.uniform1f(p.u.psz,p===syBody?psz:Math.min(4,Math.max(1.5,Rpx*.025)))};
+    if(it.ring){gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.useProgram(syRing);setBody(syRing);const u=syRing.u;gl.uniform3fv(u.rc0,it.ring.c0);gl.uniform3fv(u.rc1,it.ring.c1);gl.uniform4f(u.RG,it.ring.ri,it.ring.ro,it.ring.fr,0);gl.uniform1f(u.sd,it.ring.sd);gl.uniform1f(u.half_,0);gl.drawArrays(gl.POINTS,0,Math.min(60000,Math.round(Rpx*Rpx*5)+2000))}
+    if(Rpx<40&&syGlow&&!(S.snR>Math.hypot(...it.pos))){gl.blendFunc(gl.ONE,gl.ONE);gl.useProgram(syGlow);sy3Cam(syGlow,S);gl.uniform3fv(syGlow.u.bpos,it.pos);gl.uniform3f(syGlow.u.gc,it.c1[0]*.45,it.c1[1]*.45,it.c1[2]*.45);gl.uniform1f(syGlow.u.gsz,Math.min(60,Rpx*7+6));gl.drawArrays(gl.POINTS,0,1)}
+    gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.useProgram(syBody);setBody(syBody);const u=syBody.u;gl.uniform3fv(u.c0,it.c0);gl.uniform3fv(u.c1,it.c1);gl.uniform3fv(u.c2,it.c2);gl.uniform3fv(u.atm,it.atm);gl.uniform4f(u.bp,it.type,it.fq,it.seed,0);gl.uniform1f(u.spin,it.spin);gl.uniform1f(u.N,N);gl.uniform1f(u.emis,0);gl.drawArrays(gl.POINTS,0,N);
+    if(it.ring){gl.useProgram(syRing);setBody(syRing);const u=syRing.u;gl.uniform3fv(u.rc0,it.ring.c0);gl.uniform3fv(u.rc1,it.ring.c1);gl.uniform4f(u.RG,it.ring.ri,it.ring.ro,it.ring.fr,0);gl.uniform1f(u.sd,it.ring.sd);gl.uniform1f(u.half_,1);gl.drawArrays(gl.POINTS,0,Math.min(60000,Math.round(Rpx*Rpx*5)+2000))}
+  }
+  gl.blendFunc(gl.ONE,gl.ONE);
+  S.items=items}
+window.SYS3={byKey,sysFor,planetPos,sysZoomFor,SWL,kepler,genSystem};
+
+/*SYS3_END*/
+function drawEj(cx,cy,zoom,spx,spy,R,amp,P,age,ptmin){
+  if(amp<=.003||R<=0)return;const rpx=R*zoom*VH,sp=Math.max(1,rpx*Math.sqrt(3.14/EJN)),ptsz=Math.min(16,Math.max(ptmin||1.6,2.4*sp+1));
+  const cov=EJN*ptsz*ptsz/(3.14*rpx*rpx+1);const nrm=Math.min(8,1.33e-6*rpx*rpx*(window.EJB||1.5)/.25);
+  gl.useProgram(ejP);gl.uniform2f(ejP.u.center,cx,cy);gl.uniform2f(ejP.u.res,VW,VH);gl.uniform2f(ejP.u.sp,spx,spy);gl.uniform2f(ejP.u.kick,P.kick[0],P.kick[1]);gl.uniform1f(ejP.u.zoom,zoom);gl.uniform1f(ejP.u.R,R);gl.uniform1f(ejP.u.age,age);
+  gl.uniform1f(ejP.u.amp,amp*nrm*(+Q.get('eja')||1)*3.2/(ptsz*ptsz)*(300000/EJN));gl.uniform1f(ejP.u.sd,P.sd);gl.uniform1f(ejP.u.ptsz,ptsz);gl.uniform1f(ejP.u.pj,P.pj);gl.uniform1f(ejP.u.shell,P.shell);
+  gl.uniform3fv(ejP.u.pal0,P.pal[0]);gl.uniform3fv(ejP.u.pal1,P.pal[1]);gl.uniform3fv(ejP.u.pal2,P.pal[2]);setSNU(ejP,P);gl.drawArrays(gl.POINTS,0,EJN)}
+function drawMicro(t){
+  const S=SS[si];
+  gl.bindFramebuffer(gl.FRAMEBUFFER,DF);gl.viewport(0,0,DG,DG);gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
+  gl.useProgram(depV);T(depV,0,S[0],'S0');T(depV,1,S[1],'S1');gl.uniform1i(depV.u.SZ,SZ);gl.drawArrays(gl.POINTS,0,N);
+  if(step-lastRB>=8){lastRB=step;gl.readPixels(0,0,DG,DG,gl.RGBA,gl.FLOAT,Dbuf);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,CF);gl.viewport(0,0,NS,1);gl.clearBufferfv(gl.COLOR,0,[0,0,0,0]);gl.useProgram(capP);T(capP,0,S[1],'S1');gl.uniform1i(capP.u.SZ,SZ);gl.drawArrays(gl.POINTS,0,N);gl.readPixels(0,0,NS,1,gl.RGBA,gl.FLOAT,Cbuf);lifeCycle()}
+  gl.bindFramebuffer(gl.FRAMEBUFFER,DF);gl.bindTexture(gl.TEXTURE_2D,Dt);gl.generateMipmap(gl.TEXTURE_2D);
+  // luminosidade das estrelas
+  const S3=sy3Prep(view.zoom/minZoom());const fadeS=S3?1-S3.B:1;
+  const vis=[];stars.forEach((b,i)=>{if(!b.on)return;const v=starVis(b,i,t);vis.push({b,i,v})});
+  SP2.fill(0);SC2.fill(0);vis.forEach(({b,i,v})=>{SP2[i*4]=b.x;SP2[i*4+1]=b.y;SP2[i*4+2]=v[0]*fadeS;SP2[i*4+3]=v[1];SC2[i*3]=v[2][0];SC2[i*3+1]=v[2][1];SC2[i*3+2]=v[2][2]});
+  const top=vis.slice().sort((a,b)=>b.v[0]-a.v[0]).slice(0,16);SPa.fill(0);SCa.fill(0);
+  top.forEach(({b,v},j)=>{SPa[j*4]=b.x;SPa[j*4+1]=b.y;SCa[j*3]=v[2][0]*v[0]*fadeS;SCa[j*3+1]=v[2][1]*v[0]*fadeS;SCa[j*3+2]=v[2][2]*v[0]*fadeS});
+  gl.bindFramebuffer(gl.FRAMEBUFFER,HF);gl.viewport(0,0,VW,VH);gl.disable(gl.BLEND);
+  gl.useProgram(fieldP);T(fieldP,0,Dt,'D');gl.uniform2f(fieldP.u.center,view.cx,view.cy);gl.uniform2f(fieldP.u.res,VW,VH);gl.uniform1f(fieldP.u.zoom,view.zoom);gl.uniform1f(fieldP.u.avg,Math.max(N/(DG*DG),.5));gl.uniform1f(fieldP.u.t,t);gl.uniform1f(fieldP.u.zr,view.zoom/minZoom());gl.uniform1f(fieldP.u.gasK,GASK*fadeS*(window.SNFX&&SNFX.on?.12:1));gl.uniform1f(fieldP.u.bgK,fadeS);
+  gl.uniform1f(fieldP.u.lodB,Math.max(.9,2.1-Math.log2(view.zoom/minZoom())));gl.uniform4fv(fieldP.u.SP,SPa);gl.uniform3fv(fieldP.u.SC,SCa);gl.uniform1i(fieldP.u.ns,top.length);gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);gl.useProgram(starP);
+  gl.uniform4fv(starP.u.SP2,SP2);gl.uniform3fv(starP.u.SC2,SC2);gl.uniform2f(starP.u.center,view.cx,view.cy);gl.uniform2f(starP.u.res,VW,VH);gl.uniform1f(starP.u.zoom,view.zoom);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,Math.max(stars.length,1));
+  if(curSN>=0&&stars[curSN]&&stars[curSN].on&&stars[curSN].kind==='sn'&&SNI>0){const P=snParams(),s0=stars[curSN],tt=Math.max(step-snStep0,0);
+    if(P&&tt>1){const R=.095*Math.pow(tt/700,.6),amp=SNI*Math.pow(Math.max(0,1-tt/1500),.8)*(Q.get('render')?1:1);const rpx=R*view.zoom*VH,sp=Math.max(1,rpx*Math.sqrt(3.14/EJN)),ptsz=Math.min(16,Math.max(1.6,2.4*sp+1));
+      if(amp>.003){gl.useProgram(ejP);gl.uniform2f(ejP.u.center,view.cx,view.cy);gl.uniform2f(ejP.u.res,VW,VH);gl.uniform2f(ejP.u.sp,s0.x,s0.y);gl.uniform2f(ejP.u.kick,P.kick[0],P.kick[1]);gl.uniform1f(ejP.u.zoom,view.zoom);gl.uniform1f(ejP.u.R,R);gl.uniform1f(ejP.u.age,tt);
+        gl.uniform1f(ejP.u.amp,amp*(+Q.get('eja')||1)*3.2/(ptsz*ptsz)*(300000/EJN));gl.uniform1f(ejP.u.sd,P.sd);gl.uniform1f(ejP.u.ptsz,ptsz);gl.uniform1f(ejP.u.pj,P.pj);gl.uniform1f(ejP.u.shell,P.shell);
+        gl.uniform3fv(ejP.u.pal0,P.pal[0]);gl.uniform3fv(ejP.u.pal1,P.pal[1]);gl.uniform3fv(ejP.u.pal2,P.pal[2]);setSNU(ejP,P);gl.drawArrays(gl.POINTS,0,EJN)}}}
+  if(!window.NOSNP&&curSN>=0&&stars[curSN]&&stars[curSN].on&&SNI>0){const s0=stars[curSN],tt=Math.max(step-snStep0,0),isSN=s0.kind==='sn';
+    const R=isSN?.095*Math.pow(Math.max(tt,1)/700,.6):.012+.03*Math.sqrt(Math.min(tt,400)/400),Rv=Math.max(R,.006),hs=Rv*1.55+.012,life=isSN?1300:420;
+    const amp=SNI*Math.pow(Math.max(0,1-tt/life),1.3)*(isSN?1:.9);
+    if(amp>.003){gl.useProgram(snP);gl.uniform2f(snP.u.center,view.cx,view.cy);gl.uniform2f(snP.u.res,VW,VH);gl.uniform2f(snP.u.sp,s0.x,s0.y);gl.uniform1f(snP.u.zoom,view.zoom);gl.uniform1f(snP.u.hs,hs);gl.uniform1f(snP.u.R,Rv);gl.uniform1f(snP.u.age,tt);gl.uniform1f(snP.u.kind,isSN?0:1);gl.uniform1f(snP.u.sd,s0.x*20);gl.uniform1f(snP.u.amp,amp);gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}}
+  if(window.SNFX&&SNFX.on&&SNFX.P&&!SNFX.nm)drawEj(view.cx,view.cy,view.zoom,SNFX.x,SNFX.y,SNFX.R,SNFX.amp,SNFX.P,SNFX.age,1.6);
+  if(S3)sy3Draw(S3);
+  if(0){const npl=buildSystems(view.zoom/minZoom());if(npl>0){gl.useProgram(sysP);gl.uniform4fv(sysP.u.PA,PA);gl.uniform3fv(sysP.u.PC,PCa);gl.uniform2f(sysP.u.center,view.cx,view.cy);gl.uniform2f(sysP.u.res,VW,VH);gl.uniform1f(sysP.u.zoom,view.zoom);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,npl)}}
+  gl.disable(gl.BLEND);
+}
+const sm01=(a,b,x)=>{x=Math.min(1,Math.max(0,(x-a)/(b-a)));return x*x*(3-2*x)};
+const ZC=10;let scale=(Q.get('scale')==='micro'||!MACRO_OK)?'micro':'macro';let homing=false,tour=0;
+const viewM={cx:.5,cy:.5,zoom:Math.min(1,VW/VH)};
+const V=()=>scale==='macro'?viewM:view;
+function blendInfo(){const zm=minZoom();let a,mz,Mz;if(!MACRO_OK)return{a:0,mz:view.zoom,Mz:0,microVis:true,macroVis:false};
+  if(scale==='macro'){const zr=viewM.zoom/zm;a=sm01(.62,1,zr/ZC);mz=zm*zr/ZC;Mz=viewM.zoom}else{const zr=view.zoom/zm;a=sm01(.62,1,zr);mz=view.zoom;Mz=zm*ZC*zr}
+  return{a,mz,Mz,microVis:a>0,macroVis:a<1}}
+function checkScale(){const zm=minZoom();
+  if(scale==='macro'&&viewM.zoom>=zm*ZC){const zr=viewM.zoom/zm/ZC;scale='micro';view.cx=.5;view.cy=.5;view.zoom=zm*zr;fly=null;follow=null}
+  else if(MACRO_OK&&scale==='micro'&&view.zoom<zm*.62){const zr=view.zoom/zm;scale='macro';viewM.zoom=zm*ZC*zr;fly=null;follow=null;if(homing){fly={x:.5,y:.5,zoom:zm};homing=false}}}
+function draw(t){
+  const bi=blendInfo();
+  if(bi.microVis){const sv={cx:view.cx,cy:view.cy,zoom:view.zoom};if(scale==='macro'){view.cx=.5;view.cy=.5;view.zoom=bi.mz}drawMicro(t);view.cx=sv.cx;view.cy=sv.cy;view.zoom=sv.zoom}
+  if(bi.macroVis)drawMacro(t,{cx:viewM.cx,cy:viewM.cy,zoom:bi.Mz});
+  if(MACRO_OK){gl.bindFramebuffer(gl.FRAMEBUFFER,HXF);gl.viewport(0,0,VW,VH);gl.disable(gl.BLEND);gl.useProgram(mixP);T(mixP,0,HM,'A');T(mixP,1,H,'B');gl.uniform1f(mixP.u.a,bi.macroVis?(bi.microVis?bi.a:0):1);gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.bindTexture(gl.TEXTURE_2D,HX);gl.generateMipmap(gl.TEXTURE_2D)}
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,VW,VH);gl.useProgram(compP);T(compP,0,MACRO_OK?HX:H,'HA');gl.uniform2f(compP.u.res,VW,VH);gl.uniform1f(compP.u.t,t);gl.uniform1f(compP.u.bl,+Q.get('bl')||.16);gl.uniform1f(compP.u.ex,+Q.get('ex')||.56);gl.drawArrays(gl.TRIANGLES,0,3);
+}
+function setQ(k){qi=k;LOGN=QUAL[qi];init(+Q.get('seed')||7)}
+let fpsT=performance.now(),fc=0,sc0=0;
+function liveDiag(){try{const a=new Uint8Array(4*16*16);gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.readPixels((VW>>1)-8,(VH>>1)-8,16,16,gl.RGBA,gl.UNSIGNED_BYTE,a);let m=0;for(let i=0;i<a.length;i+=4)m+=a[i]+a[i+1]+a[i+2];m/=256*3;
+ const isM=scale==='macro',F=isM?SFG[siG]:SF[si],row=new Float32Array(SZ*4);gl.bindFramebuffer(gl.FRAMEBUFFER,F);gl.readBuffer(gl.COLOR_ATTACHMENT0);gl.readPixels(0,0,SZ,1,gl.RGBA,gl.FLOAT,row);gl.readBuffer(gl.COLOR_ATTACHMENT0);let nan=0,mx=0;for(let i=0;i<SZ;i++){const x=row[i*4];if(!isFinite(x)||!isFinite(row[i*4+2]))nan++;else mx+=x}
+ const er=gl.getError();diagLive='ao vivo: escala='+scale+' VW×VH='+VW+'×'+VH+' n='+LOGN+' brilho_centro='+m.toFixed(1)+'/255 NaN_na_linha0='+nan+'/'+SZ+' x_médio='+(mx/Math.max(1,SZ-nan)).toFixed(3)+' erroGL='+er+' passos='+step+'/'+stepG;if(diagEl.style.display!=='none')diagRefresh()}catch(e){diagLive='liveDiag: '+e.message}}
+let frameErr=0;function loop(){try{frame()}catch(e){frameErr++;dl('frame: '+e.message);if(MACRO_OK&&scale==='macro'){MACRO_OK=false;scale='micro';frameErr=0;dl('escala de galáxias DESLIGADA após erro no quadro')}window.__show('ERRO no quadro: '+e.message+(e.stack?' @'+String(e.stack).split('\n')[1]:''))}if(frameErr<4)requestAnimationFrame(loop)}
+function frame(){
+  if(AUTO&&!AUTO_DONE){qF++;const nn=performance.now();if(nn-qT>3500){const f=qF*1000/(nn-qT);
+    if(f<26&&SPF>1){SPF=1;qT=nn;qF=0}else if(f<26&&qi<QUAL.length-1){bestQ=Math.max(bestQ,qi+1);setQ(qi+1)}
+    else if(f>=50&&qi>bestQ&&qi>0){setQ(qi-1)}else{stable++;qT=nn;qF=0;if(stable>=2)AUTO_DONE=true}}}
+  if(fly){const VV=V();const tg=fly.star&&fly.star.on?{x:fly.star.x,y:fly.star.y}:fly;VV.cx+=wrap(tg.x-VV.cx)*.05;VV.cy+=wrap(tg.y-VV.cy)*.05;VV.zoom*=Math.pow(fly.zoom/VV.zoom,.035);if(Math.abs(Math.log(fly.zoom/VV.zoom))<.01&&Math.hypot(wrap(tg.x-VV.cx),wrap(tg.y-VV.cy))<.0005){if(fly.star)follow=fly.star;fly=null}}
+  checkScale();
+  if(tour===1&&scale==='micro')tour=2;
+  if(tour===2&&scale==='micro'){const b=stars.filter(x=>x.on&&x.state==='ms').sort((a,c)=>c.target-a.target)[0];if(b&&stars.length>=6){fly={x:b.x,y:b.y,zoom:minZoom()*34,star:b};tour=3}}
+  if(follow&&!fly){if(follow.on&&follow.state==='ms'){view.cx+=wrap(follow.x-view.cx)*.25;view.cy+=wrap(follow.y-view.cy)*.25}else follow=null}
+  {const bi=blendInfo();for(let i=0;i<SPF;i++){if(bi.microVis)simStep();if(bi.macroVis)simStepG()}}draw(step/60);fc++;
+  const n=performance.now();if(n-fpsT>600){const fps=fc*1000/(n-fpsT),sps=(step-sc0)*1000/(n-fpsT);fc=0;sc0=step;fpsT=n;
+   const ms=stars.filter(s=>s.on&&s.state==='ms').length,gas=stars.reduce((a,s)=>a+(s.on?s.count:0),0);
+   liveDiag();document.getElementById('hud').textContent=`escala=${scale==='macro'?'galáxias':'estrelas'}  zoom=${(V().zoom/minZoom()).toFixed(1)}x  t=${scale==='macro'?stepG:step}  estrelas=${stars.filter(s=>s.on).length} (vivas ${ms})  supernovas=${nSN}${curSN>=0?' (agora!)':''}  buracos negros=${nBH}  remanescentes=${nNS+nPN}  gás preso=${(100*gas/N).toFixed(0)}%  pop=${N.toLocaleString()}  ${sps.toFixed(1)}/128 steps/s  ${fps.toFixed(0)}/60 fps`}
+  }
+let drag=null;const wposV=(e,v)=>{const r=cv.getBoundingClientRect();return[v.cx+((e.clientX-r.left)/r.width-.5)*(VW/VH)/v.zoom,v.cy+(.5-(e.clientY-r.top)/r.height)/v.zoom]};const wpos=e=>wposV(e,view);
+cv.onmousedown=e=>{if(e.shiftKey){const w=wpos(e);erase={on:1,x:w[0],y:w[1]}}else{fly=null;follow=null;tour=0;const v=V();drag={x:e.clientX,y:e.clientY,cx:v.cx,cy:v.cy,v}}};
+addEventListener('mousemove',e=>{if(erase.on){const w=wpos(e);erase.x=w[0];erase.y=w[1]}if(drag){const r=cv.getBoundingClientRect(),v=drag.v;v.cx=drag.cx-(e.clientX-drag.x)/r.width*(VW/VH)/v.zoom;v.cy=drag.cy+(e.clientY-drag.y)/r.height/v.zoom;v.cx=Math.min(1,Math.max(0,v.cx));v.cy=Math.min(1,Math.max(0,v.cy))}});
+addEventListener('mouseup',()=>{drag=null;erase.on=0});
+let fly=null,follow=null;
+function zoomAt(clientX,clientY,f){fly=null;tour=0;const Vw=V();if(scale==='micro'&&Vw.zoom/minZoom()<3)follow=null;const w0=wposV({clientX,clientY},Vw);const zm=minZoom();
+  const lo=scale==='macro'?zm:zm*.6,hi=scale==='macro'?zm*ZC*3:160;Vw.zoom=Math.min(hi,Math.max(lo,Vw.zoom*f));
+  const r=cv.getBoundingClientRect(),ux=(clientX-r.left)/r.width-.5,uy=.5-(clientY-r.top)/r.height;
+  Vw.cx=Math.min(1,Math.max(0,w0[0]-ux*(VW/VH)/Vw.zoom));Vw.cy=Math.min(1,Math.max(0,w0[1]-uy/Vw.zoom));checkScale()}
+cv.onwheel=e=>{e.preventDefault();zoomAt(e.clientX,e.clientY,Math.exp(-e.deltaY*.0015))};
+/* toque: 1 dedo arrasta (ou apaga), 2 dedos fazem pinça+arrasto, toque duplo viaja */
+const tp=new Map();let eraseMode=false,lastTap={t:0,x:0,y:0},pin=null;
+const dblAct=e=>{tour=0;if(scale==='macro'){const w=wposV(e,viewM);fly={x:w[0],y:w[1],zoom:minZoom()*ZC*1.06}}else goStar(wposV(e,view))};
+function pinInit(){const a=[...tp.values()];if(a.length<2){pin=null;return}const v=V();pin={d:Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y)||1,z:v.zoom,mx:(a[0].x+a[1].x)/2,my:(a[0].y+a[1].y)/2,cx:v.cx,cy:v.cy,v}}
+cv.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse')return;e.preventDefault();try{cv.setPointerCapture(e.pointerId)}catch(_){}
+  tp.set(e.pointerId,{x:e.clientX,y:e.clientY,x0:e.clientX,y0:e.clientY,t0:performance.now()});fly=null;follow=null;tour=0;
+  if(tp.size===1){if(eraseMode){const w=wpos(e);erase={on:1,x:w[0],y:w[1]}}else{const v=V();drag={x:e.clientX,y:e.clientY,cx:v.cx,cy:v.cy,v}}}
+  else{drag=null;erase.on=0;pinInit()}});
+cv.addEventListener('pointermove',e=>{if(e.pointerType==='mouse'||!tp.has(e.pointerId))return;e.preventDefault();const q=tp.get(e.pointerId);q.x=e.clientX;q.y=e.clientY;
+  if(tp.size>=2&&pin){const a=[...tp.values()],d=Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y)||1,mx=(a[0].x+a[1].x)/2,my=(a[0].y+a[1].y)/2,v=pin.v,zm=minZoom();
+    const lo=scale==='macro'?zm:zm*.6,hi=scale==='macro'?zm*ZC*3:160;v.zoom=Math.min(hi,Math.max(lo,pin.z*d/pin.d));
+    const r=cv.getBoundingClientRect();const ux=(mx-r.left)/r.width-.5,uy=.5-(my-r.top)/r.height,ux0=(pin.mx-r.left)/r.width-.5,uy0=.5-(pin.my-r.top)/r.height;
+    const w0x=pin.cx+ux0*(VW/VH)/pin.z,w0y=pin.cy+uy0/pin.z;v.cx=Math.min(1,Math.max(0,w0x-ux*(VW/VH)/v.zoom));v.cy=Math.min(1,Math.max(0,w0y-uy/v.zoom));checkScale()}
+  else if(erase.on){const w=wpos(e);erase.x=w[0];erase.y=w[1]}
+  else if(drag){const r=cv.getBoundingClientRect(),v=drag.v;v.cx=Math.min(1,Math.max(0,drag.cx-(e.clientX-drag.x)/r.width*(VW/VH)/v.zoom));v.cy=Math.min(1,Math.max(0,drag.cy+(e.clientY-drag.y)/r.height/v.zoom))}});
+const tEnd=e=>{if(e.pointerType==='mouse'||!tp.has(e.pointerId))return;const q=tp.get(e.pointerId);tp.delete(e.pointerId);const now=performance.now();
+  if(e.type==='pointerup'&&tp.size===0&&!eraseMode&&Math.hypot(e.clientX-q.x0,e.clientY-q.y0)<12&&now-q.t0<450){
+    if(now-lastTap.t<600&&Math.hypot(e.clientX-lastTap.x,e.clientY-lastTap.y)<40){dblAct(e);lastTap.t=0}else lastTap={t:now,x:e.clientX,y:e.clientY}}
+  if(tp.size===0){drag=null;erase.on=0;pin=null}else if(tp.size===1){const r=[...tp.values()][0],v=V();drag={x:r.x,y:r.y,cx:v.cx,cy:v.cy,v};pin=null}else pinInit()};
+cv.addEventListener('pointerup',tEnd);cv.addEventListener('pointercancel',tEnd);
+document.getElementById('bE').onclick=e=>{eraseMode=!eraseMode;e.target.textContent='apagar gás: '+(eraseMode?'sim':'não')};
+function goHome(){follow=null;tour=0;if(scale==='micro'){homing=true;fly={x:.5,y:.5,zoom:minZoom()*.5}}else fly={x:.5,y:.5,zoom:minZoom()}}
+function goStar(w){let best=null,bd=.06;stars.forEach(b=>{if(b.on&&b.state==='ms'){const d=Math.hypot(wrap(b.x-w[0]),wrap(b.y-w[1]));if(d<bd){bd=d;best=b}}});if(best)fly={x:best.x,y:best.y,zoom:minZoom()*34,star:best}}
+cv.ondblclick=dblAct;
+function startTour(){follow=null;fly=null;scale='macro';viewM.cx=.5;viewM.cy=.5;viewM.zoom=minZoom();homing=false;tour=1;fly={x:.38,y:.42,zoom:minZoom()*ZC*1.06}}
+document.getElementById('bT').onclick=startTour;
+document.getElementById('bH').onclick=goHome;
+addEventListener('keydown',e=>{const k=e.key;
+  if(e.code==='Space'){e.preventDefault();init(+Q.get('seed')||7)}
+  else if(k==='ArrowUp'){SPF=Math.min(8,SPF+1)}else if(k==='ArrowDown'){SPF=Math.max(1,SPF-1)}
+  else if(k==='q'){AUTO_DONE=true;setQ(Math.min(2,qi+1))}else if(k==='e'){AUTO_DONE=true;setQ(Math.max(0,qi-1))}});
+const SPFS=[2,4,8,1];let spi=0;
+document.getElementById('bV').onclick=e=>{spi=(spi+1)%4;SPF=SPFS[spi];e.currentTarget.textContent='acelerar ×'+SPF};
+document.getElementById('bN').onclick=()=>window.__dbg.force();
+document.getElementById('bR').onclick=()=>init(+Q.get('seed')||7);
+window.__dbg={get scale(){return scale},viewM,startTour,get stepG(){return stepG},follow:b=>{follow=b},goStar:()=>{const b=stars.find(x=>x.on&&x.state==='ms');if(b){fly={x:b.x,y:b.y,zoom:minZoom()*34,star:b}}},goHome,EV,get step(){return step},heat:()=>{gl.bindFramebuffer(gl.FRAMEBUFFER,SF[si]);const a=new Float32Array(SZ*SZ*4),b=new Float32Array(SZ*SZ*4);gl.readBuffer(gl.COLOR_ATTACHMENT0);gl.readPixels(0,0,SZ,SZ,gl.RGBA,gl.FLOAT,a);gl.readBuffer(gl.COLOR_ATTACHMENT1);gl.readPixels(0,0,SZ,SZ,gl.RGBA,gl.FLOAT,b);gl.readBuffer(gl.COLOR_ATTACHMENT0);
+  const sp=stars[curSN>=0?curSN:0];const h=[0,0,0,0,0,0,0,0];let vmean=0,nh=0;for(let i=0;i<SZ*SZ;i++){if(b[i*4+1]>0&&b[i*4+3]>.1){const d=Math.hypot(wrap(a[i*4]-sp.x),wrap(a[i*4+1]-sp.y));h[Math.min(7,Math.floor(d/.05))]++;vmean+=Math.hypot(a[i*4+2],a[i*4+3]);nh++}}return{curSN,snT:step-snStep0,hist:h,vmean:vmean/Math.max(nh,1),Rs:.095*Math.pow(Math.max(step-snStep0,1)/700,.6)}},stars:()=>stars,view,force:()=>{const c=stars.filter(s=>s.on&&s.state==='ms').sort((a,b)=>b.target-a.target)[0];if(c){c.life=0;lastSN=-1e9}}};
+try{init(+Q.get('seed')||7);if(!Q.get('render'))loop()}catch(e){document.body.insertAdjacentHTML('beforeend','<pre style="position:fixed;top:30%;left:8px;color:#f66;white-space:pre-wrap;font-size:11px">'+e.message+'</pre>');console.log(e.message)}
+</script><script>"use strict";
+var Mp4Muxer = (() => {
+  var __defProp = Object.defineProperty;
+  var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+  var __getOwnPropNames = Object.getOwnPropertyNames;
+  var __hasOwnProp = Object.prototype.hasOwnProperty;
+  var __export = (target, all) => {
+    for (var name in all)
+      __defProp(target, name, { get: all[name], enumerable: true });
+  };
+  var __copyProps = (to, from, except, desc) => {
+    if (from && typeof from === "object" || typeof from === "function") {
+      for (let key of __getOwnPropNames(from))
+        if (!__hasOwnProp.call(to, key) && key !== except)
+          __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+    }
+    return to;
+  };
+  var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+  var __accessCheck = (obj, member, msg) => {
+    if (!member.has(obj))
+      throw TypeError("Cannot " + msg);
+  };
+  var __privateGet = (obj, member, getter) => {
+    __accessCheck(obj, member, "read from private field");
+    return getter ? getter.call(obj) : member.get(obj);
+  };
+  var __privateAdd = (obj, member, value) => {
+    if (member.has(obj))
+      throw TypeError("Cannot add the same private member more than once");
+    member instanceof WeakSet ? member.add(obj) : member.set(obj, value);
+  };
+  var __privateSet = (obj, member, value, setter) => {
+    __accessCheck(obj, member, "write to private field");
+    setter ? setter.call(obj, value) : member.set(obj, value);
+    return value;
+  };
+  var __privateWrapper = (obj, member, setter, getter) => ({
+    set _(value) {
+      __privateSet(obj, member, value, setter);
+    },
+    get _() {
+      return __privateGet(obj, member, getter);
+    }
+  });
+  var __privateMethod = (obj, member, method) => {
+    __accessCheck(obj, member, "access private method");
+    return method;
+  };
+
+  // src/index.ts
+  var src_exports = {};
+  __export(src_exports, {
+    ArrayBufferTarget: () => ArrayBufferTarget,
+    FileSystemWritableFileStreamTarget: () => FileSystemWritableFileStreamTarget,
+    Muxer: () => Muxer,
+    StreamTarget: () => StreamTarget
+  });
+
+  // src/misc.ts
+  var bytes = new Uint8Array(8);
+  var view = new DataView(bytes.buffer);
+  var u8 = (value) => {
+    return [(value % 256 + 256) % 256];
+  };
+  var u16 = (value) => {
+    view.setUint16(0, value, false);
+    return [bytes[0], bytes[1]];
+  };
+  var i16 = (value) => {
+    view.setInt16(0, value, false);
+    return [bytes[0], bytes[1]];
+  };
+  var u24 = (value) => {
+    view.setUint32(0, value, false);
+    return [bytes[1], bytes[2], bytes[3]];
+  };
+  var u32 = (value) => {
+    view.setUint32(0, value, false);
+    return [bytes[0], bytes[1], bytes[2], bytes[3]];
+  };
+  var i32 = (value) => {
+    view.setInt32(0, value, false);
+    return [bytes[0], bytes[1], bytes[2], bytes[3]];
+  };
+  var u64 = (value) => {
+    view.setUint32(0, Math.floor(value / 2 ** 32), false);
+    view.setUint32(4, value, false);
+    return [bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]];
+  };
+  var fixed_8_8 = (value) => {
+    view.setInt16(0, 2 ** 8 * value, false);
+    return [bytes[0], bytes[1]];
+  };
+  var fixed_16_16 = (value) => {
+    view.setInt32(0, 2 ** 16 * value, false);
+    return [bytes[0], bytes[1], bytes[2], bytes[3]];
+  };
+  var fixed_2_30 = (value) => {
+    view.setInt32(0, 2 ** 30 * value, false);
+    return [bytes[0], bytes[1], bytes[2], bytes[3]];
+  };
+  var ascii = (text, nullTerminated = false) => {
+    let bytes2 = Array(text.length).fill(null).map((_, i) => text.charCodeAt(i));
+    if (nullTerminated)
+      bytes2.push(0);
+    return bytes2;
+  };
+  var last = (arr) => {
+    return arr && arr[arr.length - 1];
+  };
+  var lastPresentedSample = (samples) => {
+    let result = void 0;
+    for (let sample of samples) {
+      if (!result || sample.presentationTimestamp > result.presentationTimestamp) {
+        result = sample;
+      }
+    }
+    return result;
+  };
+  var intoTimescale = (timeInSeconds, timescale, round = true) => {
+    let value = timeInSeconds * timescale;
+    return round ? Math.round(value) : value;
+  };
+  var rotationMatrix = (rotationInDegrees) => {
+    let theta = rotationInDegrees * (Math.PI / 180);
+    let cosTheta = Math.cos(theta);
+    let sinTheta = Math.sin(theta);
+    return [
+      cosTheta,
+      sinTheta,
+      0,
+      -sinTheta,
+      cosTheta,
+      0,
+      0,
+      0,
+      1
+    ];
+  };
+  var IDENTITY_MATRIX = rotationMatrix(0);
+  var matrixToBytes = (matrix) => {
+    return [
+      fixed_16_16(matrix[0]),
+      fixed_16_16(matrix[1]),
+      fixed_2_30(matrix[2]),
+      fixed_16_16(matrix[3]),
+      fixed_16_16(matrix[4]),
+      fixed_2_30(matrix[5]),
+      fixed_16_16(matrix[6]),
+      fixed_16_16(matrix[7]),
+      fixed_2_30(matrix[8])
+    ];
+  };
+  var deepClone = (x) => {
+    if (!x)
+      return x;
+    if (typeof x !== "object")
+      return x;
+    if (Array.isArray(x))
+      return x.map(deepClone);
+    return Object.fromEntries(Object.entries(x).map(([key, value]) => [key, deepClone(value)]));
+  };
+  var isU32 = (value) => {
+    return value >= 0 && value < 2 ** 32;
+  };
+
+  // src/box.ts
+  var box = (type, contents, children) => ({
+    type,
+    contents: contents && new Uint8Array(contents.flat(10)),
+    children
+  });
+  var fullBox = (type, version, flags, contents, children) => box(
+    type,
+    [u8(version), u24(flags), contents ?? []],
+    children
+  );
+  var ftyp = (details) => {
+    let minorVersion = 512;
+    if (details.fragmented)
+      return box("ftyp", [
+        ascii("iso5"),
+        // Major brand
+        u32(minorVersion),
+        // Minor version
+        // Compatible brands
+        ascii("iso5"),
+        ascii("iso6"),
+        ascii("mp41")
+      ]);
+    return box("ftyp", [
+      ascii("isom"),
+      // Major brand
+      u32(minorVersion),
+      // Minor version
+      // Compatible brands
+      ascii("isom"),
+      details.holdsAvc ? ascii("avc1") : [],
+      ascii("mp41")
+    ]);
+  };
+  var mdat = (reserveLargeSize) => ({ type: "mdat", largeSize: reserveLargeSize });
+  var free = (size) => ({ type: "free", size });
+  var moov = (tracks, creationTime, fragmented = false) => box("moov", null, [
+    mvhd(creationTime, tracks),
+    ...tracks.map((x) => trak(x, creationTime)),
+    fragmented ? mvex(tracks) : null
+  ]);
+  var mvhd = (creationTime, tracks) => {
+    let duration = intoTimescale(Math.max(
+      0,
+      ...tracks.filter((x) => x.samples.length > 0).map((x) => {
+        const lastSample = lastPresentedSample(x.samples);
+        return lastSample.presentationTimestamp + lastSample.duration;
+      })
+    ), GLOBAL_TIMESCALE);
+    let nextTrackId = Math.max(...tracks.map((x) => x.id)) + 1;
+    let needsU64 = !isU32(creationTime) || !isU32(duration);
+    let u32OrU64 = needsU64 ? u64 : u32;
+    return fullBox("mvhd", +needsU64, 0, [
+      u32OrU64(creationTime),
+      // Creation time
+      u32OrU64(creationTime),
+      // Modification time
+      u32(GLOBAL_TIMESCALE),
+      // Timescale
+      u32OrU64(duration),
+      // Duration
+      fixed_16_16(1),
+      // Preferred rate
+      fixed_8_8(1),
+      // Preferred volume
+      Array(10).fill(0),
+      // Reserved
+      matrixToBytes(IDENTITY_MATRIX),
+      // Matrix
+      Array(24).fill(0),
+      // Pre-defined
+      u32(nextTrackId)
+      // Next track ID
+    ]);
+  };
+  var trak = (track, creationTime) => box("trak", null, [
+    tkhd(track, creationTime),
+    mdia(track, creationTime)
+  ]);
+  var tkhd = (track, creationTime) => {
+    let lastSample = lastPresentedSample(track.samples);
+    let durationInGlobalTimescale = intoTimescale(
+      lastSample ? lastSample.presentationTimestamp + lastSample.duration : 0,
+      GLOBAL_TIMESCALE
+    );
+    let needsU64 = !isU32(creationTime) || !isU32(durationInGlobalTimescale);
+    let u32OrU64 = needsU64 ? u64 : u32;
+    let matrix;
+    if (track.info.type === "video") {
+      matrix = typeof track.info.rotation === "number" ? rotationMatrix(track.info.rotation) : track.info.rotation;
+    } else {
+      matrix = IDENTITY_MATRIX;
+    }
+    return fullBox("tkhd", +needsU64, 3, [
+      u32OrU64(creationTime),
+      // Creation time
+      u32OrU64(creationTime),
+      // Modification time
+      u32(track.id),
+      // Track ID
+      u32(0),
+      // Reserved
+      u32OrU64(durationInGlobalTimescale),
+      // Duration
+      Array(8).fill(0),
+      // Reserved
+      u16(0),
+      // Layer
+      u16(0),
+      // Alternate group
+      fixed_8_8(track.info.type === "audio" ? 1 : 0),
+      // Volume
+      u16(0),
+      // Reserved
+      matrixToBytes(matrix),
+      // Matrix
+      fixed_16_16(track.info.type === "video" ? track.info.width : 0),
+      // Track width
+      fixed_16_16(track.info.type === "video" ? track.info.height : 0)
+      // Track height
+    ]);
+  };
+  var mdia = (track, creationTime) => box("mdia", null, [
+    mdhd(track, creationTime),
+    hdlr(track.info.type === "video" ? "vide" : "soun"),
+    minf(track)
+  ]);
+  var mdhd = (track, creationTime) => {
+    let lastSample = lastPresentedSample(track.samples);
+    let localDuration = intoTimescale(
+      lastSample ? lastSample.presentationTimestamp + lastSample.duration : 0,
+      track.timescale
+    );
+    let needsU64 = !isU32(creationTime) || !isU32(localDuration);
+    let u32OrU64 = needsU64 ? u64 : u32;
+    return fullBox("mdhd", +needsU64, 0, [
+      u32OrU64(creationTime),
+      // Creation time
+      u32OrU64(creationTime),
+      // Modification time
+      u32(track.timescale),
+      // Timescale
+      u32OrU64(localDuration),
+      // Duration
+      u16(21956),
+      // Language ("und", undetermined)
+      u16(0)
+      // Quality
+    ]);
+  };
+  var hdlr = (componentSubtype) => fullBox("hdlr", 0, 0, [
+    ascii("mhlr"),
+    // Component type
+    ascii(componentSubtype),
+    // Component subtype
+    u32(0),
+    // Component manufacturer
+    u32(0),
+    // Component flags
+    u32(0),
+    // Component flags mask
+    ascii("mp4-muxer-hdlr", true)
+    // Component name
+  ]);
+  var minf = (track) => box("minf", null, [
+    track.info.type === "video" ? vmhd() : smhd(),
+    dinf(),
+    stbl(track)
+  ]);
+  var vmhd = () => fullBox("vmhd", 0, 1, [
+    u16(0),
+    // Graphics mode
+    u16(0),
+    // Opcolor R
+    u16(0),
+    // Opcolor G
+    u16(0)
+    // Opcolor B
+  ]);
+  var smhd = () => fullBox("smhd", 0, 0, [
+    u16(0),
+    // Balance
+    u16(0)
+    // Reserved
+  ]);
+  var dinf = () => box("dinf", null, [
+    dref()
+  ]);
+  var dref = () => fullBox("dref", 0, 0, [
+    u32(1)
+    // Entry count
+  ], [
+    url()
+  ]);
+  var url = () => fullBox("url ", 0, 1);
+  var stbl = (track) => {
+    const needsCtts = track.compositionTimeOffsetTable.length > 1 || track.compositionTimeOffsetTable.some((x) => x.sampleCompositionTimeOffset !== 0);
+    return box("stbl", null, [
+      stsd(track),
+      stts(track),
+      stss(track),
+      stsc(track),
+      stsz(track),
+      stco(track),
+      needsCtts ? ctts(track) : null
+    ]);
+  };
+  var stsd = (track) => fullBox("stsd", 0, 0, [
+    u32(1)
+    // Entry count
+  ], [
+    track.info.type === "video" ? videoSampleDescription(
+      VIDEO_CODEC_TO_BOX_NAME[track.info.codec],
+      track
+    ) : soundSampleDescription(
+      AUDIO_CODEC_TO_BOX_NAME[track.info.codec],
+      track
+    )
+  ]);
+  var videoSampleDescription = (compressionType, track) => box(compressionType, [
+    Array(6).fill(0),
+    // Reserved
+    u16(1),
+    // Data reference index
+    u16(0),
+    // Pre-defined
+    u16(0),
+    // Reserved
+    Array(12).fill(0),
+    // Pre-defined
+    u16(track.info.width),
+    // Width
+    u16(track.info.height),
+    // Height
+    u32(4718592),
+    // Horizontal resolution
+    u32(4718592),
+    // Vertical resolution
+    u32(0),
+    // Reserved
+    u16(1),
+    // Frame count
+    Array(32).fill(0),
+    // Compressor name
+    u16(24),
+    // Depth
+    i16(65535)
+    // Pre-defined
+  ], [
+    VIDEO_CODEC_TO_CONFIGURATION_BOX[track.info.codec](track),
+    track.info.decoderConfig.colorSpace ? colr(track) : null
+  ]);
+  var COLOR_PRIMARIES_MAP = {
+    "bt709": 1,
+    // ITU-R BT.709
+    "bt470bg": 5,
+    // ITU-R BT.470BG
+    "smpte170m": 6
+    // ITU-R BT.601 525 - SMPTE 170M
+  };
+  var TRANSFER_CHARACTERISTICS_MAP = {
+    "bt709": 1,
+    // ITU-R BT.709
+    "smpte170m": 6,
+    // SMPTE 170M
+    "iec61966-2-1": 13
+    // IEC 61966-2-1
+  };
+  var MATRIX_COEFFICIENTS_MAP = {
+    "rgb": 0,
+    // Identity
+    "bt709": 1,
+    // ITU-R BT.709
+    "bt470bg": 5,
+    // ITU-R BT.470BG
+    "smpte170m": 6
+    // SMPTE 170M
+  };
+  var colr = (track) => box("colr", [
+    ascii("nclx"),
+    // Colour type
+    u16(COLOR_PRIMARIES_MAP[track.info.decoderConfig.colorSpace.primaries]),
+    // Colour primaries
+    u16(TRANSFER_CHARACTERISTICS_MAP[track.info.decoderConfig.colorSpace.transfer]),
+    // Transfer characteristics
+    u16(MATRIX_COEFFICIENTS_MAP[track.info.decoderConfig.colorSpace.matrix]),
+    // Matrix coefficients
+    u8((track.info.decoderConfig.colorSpace.fullRange ? 1 : 0) << 7)
+    // Full range flag
+  ]);
+  var avcC = (track) => track.info.decoderConfig && box("avcC", [
+    // For AVC, description is an AVCDecoderConfigurationRecord, so nothing else to do here
+    ...new Uint8Array(track.info.decoderConfig.description)
+  ]);
+  var hvcC = (track) => track.info.decoderConfig && box("hvcC", [
+    // For HEVC, description is a HEVCDecoderConfigurationRecord, so nothing else to do here
+    ...new Uint8Array(track.info.decoderConfig.description)
+  ]);
+  var vpcC = (track) => {
+    if (!track.info.decoderConfig) {
+      return null;
+    }
+    let decoderConfig = track.info.decoderConfig;
+    if (!decoderConfig.colorSpace) {
+      throw new Error(`'colorSpace' is required in the decoder config for VP9.`);
+    }
+    let parts = decoderConfig.codec.split(".");
+    let profile = Number(parts[1]);
+    let level = Number(parts[2]);
+    let bitDepth = Number(parts[3]);
+    let chromaSubsampling = 0;
+    let thirdByte = (bitDepth << 4) + (chromaSubsampling << 1) + Number(decoderConfig.colorSpace.fullRange);
+    let colourPrimaries = 2;
+    let transferCharacteristics = 2;
+    let matrixCoefficients = 2;
+    return fullBox("vpcC", 1, 0, [
+      u8(profile),
+      // Profile
+      u8(level),
+      // Level
+      u8(thirdByte),
+      // Bit depth, chroma subsampling, full range
+      u8(colourPrimaries),
+      // Colour primaries
+      u8(transferCharacteristics),
+      // Transfer characteristics
+      u8(matrixCoefficients),
+      // Matrix coefficients
+      u16(0)
+      // Codec initialization data size
+    ]);
+  };
+  var av1C = () => {
+    let marker = 1;
+    let version = 1;
+    let firstByte = (marker << 7) + version;
+    return box("av1C", [
+      firstByte,
+      0,
+      0,
+      0
+    ]);
+  };
+  var soundSampleDescription = (compressionType, track) => box(compressionType, [
+    Array(6).fill(0),
+    // Reserved
+    u16(1),
+    // Data reference index
+    u16(0),
+    // Version
+    u16(0),
+    // Revision level
+    u32(0),
+    // Vendor
+    u16(track.info.numberOfChannels),
+    // Number of channels
+    u16(16),
+    // Sample size (bits)
+    u16(0),
+    // Compression ID
+    u16(0),
+    // Packet size
+    fixed_16_16(track.info.sampleRate)
+    // Sample rate
+  ], [
+    AUDIO_CODEC_TO_CONFIGURATION_BOX[track.info.codec](track)
+  ]);
+  var esds = (track) => {
+    let description = new Uint8Array(track.info.decoderConfig.description);
+    return fullBox("esds", 0, 0, [
+      // https://stackoverflow.com/a/54803118
+      u32(58753152),
+      // TAG(3) = Object Descriptor ([2])
+      u8(32 + description.byteLength),
+      // length of this OD (which includes the next 2 tags)
+      u16(1),
+      // ES_ID = 1
+      u8(0),
+      // flags etc = 0
+      u32(75530368),
+      // TAG(4) = ES Descriptor ([2]) embedded in above OD
+      u8(18 + description.byteLength),
+      // length of this ESD
+      u8(64),
+      // MPEG-4 Audio
+      u8(21),
+      // stream type(6bits)=5 audio, flags(2bits)=1
+      u24(0),
+      // 24bit buffer size
+      u32(130071),
+      // max bitrate
+      u32(130071),
+      // avg bitrate
+      u32(92307584),
+      // TAG(5) = ASC ([2],[3]) embedded in above OD
+      u8(description.byteLength),
+      // length
+      ...description,
+      u32(109084800),
+      // TAG(6)
+      u8(1),
+      // length
+      u8(2)
+      // data
+    ]);
+  };
+  var dOps = (track) => {
+    let preskip = 3840;
+    let gain = 0;
+    const description = track.info.decoderConfig?.description;
+    if (description) {
+      if (description.byteLength < 18) {
+        throw new TypeError("Invalid decoder description provided for Opus; must be at least 18 bytes long.");
+      }
+      const view2 = ArrayBuffer.isView(description) ? new DataView(description.buffer, description.byteOffset, description.byteLength) : new DataView(description);
+      preskip = view2.getUint16(10, true);
+      gain = view2.getInt16(14, true);
+    }
+    return box("dOps", [
+      u8(0),
+      // Version
+      u8(track.info.numberOfChannels),
+      // OutputChannelCount
+      u16(preskip),
+      u32(track.info.sampleRate),
+      // InputSampleRate
+      fixed_8_8(gain),
+      // OutputGain
+      u8(0)
+      // ChannelMappingFamily
+    ]);
+  };
+  var stts = (track) => {
+    return fullBox("stts", 0, 0, [
+      u32(track.timeToSampleTable.length),
+      // Number of entries
+      track.timeToSampleTable.map((x) => [
+        // Time-to-sample table
+        u32(x.sampleCount),
+        // Sample count
+        u32(x.sampleDelta)
+        // Sample duration
+      ])
+    ]);
+  };
+  var stss = (track) => {
+    if (track.samples.every((x) => x.type === "key"))
+      return null;
+    let keySamples = [...track.samples.entries()].filter(([, sample]) => sample.type === "key");
+    return fullBox("stss", 0, 0, [
+      u32(keySamples.length),
+      // Number of entries
+      keySamples.map(([index]) => u32(index + 1))
+      // Sync sample table
+    ]);
+  };
+  var stsc = (track) => {
+    return fullBox("stsc", 0, 0, [
+      u32(track.compactlyCodedChunkTable.length),
+      // Number of entries
+      track.compactlyCodedChunkTable.map((x) => [
+        // Sample-to-chunk table
+        u32(x.firstChunk),
+        // First chunk
+        u32(x.samplesPerChunk),
+        // Samples per chunk
+        u32(1)
+        // Sample description index
+      ])
+    ]);
+  };
+  var stsz = (track) => fullBox("stsz", 0, 0, [
+    u32(0),
+    // Sample size (0 means non-constant size)
+    u32(track.samples.length),
+    // Number of entries
+    track.samples.map((x) => u32(x.size))
+    // Sample size table
+  ]);
+  var stco = (track) => {
+    if (track.finalizedChunks.length > 0 && last(track.finalizedChunks).offset >= 2 ** 32) {
+      return fullBox("co64", 0, 0, [
+        u32(track.finalizedChunks.length),
+        // Number of entries
+        track.finalizedChunks.map((x) => u64(x.offset))
+        // Chunk offset table
+      ]);
+    }
+    return fullBox("stco", 0, 0, [
+      u32(track.finalizedChunks.length),
+      // Number of entries
+      track.finalizedChunks.map((x) => u32(x.offset))
+      // Chunk offset table
+    ]);
+  };
+  var ctts = (track) => {
+    return fullBox("ctts", 0, 0, [
+      u32(track.compositionTimeOffsetTable.length),
+      // Number of entries
+      track.compositionTimeOffsetTable.map((x) => [
+        // Time-to-sample table
+        u32(x.sampleCount),
+        // Sample count
+        u32(x.sampleCompositionTimeOffset)
+        // Sample offset
+      ])
+    ]);
+  };
+  var mvex = (tracks) => {
+    return box("mvex", null, tracks.map(trex));
+  };
+  var trex = (track) => {
+    return fullBox("trex", 0, 0, [
+      u32(track.id),
+      // Track ID
+      u32(1),
+      // Default sample description index
+      u32(0),
+      // Default sample duration
+      u32(0),
+      // Default sample size
+      u32(0)
+      // Default sample flags
+    ]);
+  };
+  var moof = (sequenceNumber, tracks) => {
+    return box("moof", null, [
+      mfhd(sequenceNumber),
+      ...tracks.map(traf)
+    ]);
+  };
+  var mfhd = (sequenceNumber) => {
+    return fullBox("mfhd", 0, 0, [
+      u32(sequenceNumber)
+      // Sequence number
+    ]);
+  };
+  var fragmentSampleFlags = (sample) => {
+    let byte1 = 0;
+    let byte2 = 0;
+    let byte3 = 0;
+    let byte4 = 0;
+    let sampleIsDifferenceSample = sample.type === "delta";
+    byte2 |= +sampleIsDifferenceSample;
+    if (sampleIsDifferenceSample) {
+      byte1 |= 1;
+    } else {
+      byte1 |= 2;
+    }
+    return byte1 << 24 | byte2 << 16 | byte3 << 8 | byte4;
+  };
+  var traf = (track) => {
+    return box("traf", null, [
+      tfhd(track),
+      tfdt(track),
+      trun(track)
+    ]);
+  };
+  var tfhd = (track) => {
+    let tfFlags = 0;
+    tfFlags |= 8;
+    tfFlags |= 16;
+    tfFlags |= 32;
+    tfFlags |= 131072;
+    let referenceSample = track.currentChunk.samples[1] ?? track.currentChunk.samples[0];
+    let referenceSampleInfo = {
+      duration: referenceSample.timescaleUnitsToNextSample,
+      size: referenceSample.size,
+      flags: fragmentSampleFlags(referenceSample)
+    };
+    return fullBox("tfhd", 0, tfFlags, [
+      u32(track.id),
+      // Track ID
+      u32(referenceSampleInfo.duration),
+      // Default sample duration
+      u32(referenceSampleInfo.size),
+      // Default sample size
+      u32(referenceSampleInfo.flags)
+      // Default sample flags
+    ]);
+  };
+  var tfdt = (track) => {
+    return fullBox("tfdt", 1, 0, [
+      u64(intoTimescale(track.currentChunk.startTimestamp, track.timescale))
+      // Base Media Decode Time
+    ]);
+  };
+  var trun = (track) => {
+    let allSampleDurations = track.currentChunk.samples.map((x) => x.timescaleUnitsToNextSample);
+    let allSampleSizes = track.currentChunk.samples.map((x) => x.size);
+    let allSampleFlags = track.currentChunk.samples.map(fragmentSampleFlags);
+    let allSampleCompositionTimeOffsets = track.currentChunk.samples.map((x) => intoTimescale(x.presentationTimestamp - x.decodeTimestamp, track.timescale));
+    let uniqueSampleDurations = new Set(allSampleDurations);
+    let uniqueSampleSizes = new Set(allSampleSizes);
+    let uniqueSampleFlags = new Set(allSampleFlags);
+    let uniqueSampleCompositionTimeOffsets = new Set(allSampleCompositionTimeOffsets);
+    let firstSampleFlagsPresent = uniqueSampleFlags.size === 2 && allSampleFlags[0] !== allSampleFlags[1];
+    let sampleDurationPresent = uniqueSampleDurations.size > 1;
+    let sampleSizePresent = uniqueSampleSizes.size > 1;
+    let sampleFlagsPresent = !firstSampleFlagsPresent && uniqueSampleFlags.size > 1;
+    let sampleCompositionTimeOffsetsPresent = uniqueSampleCompositionTimeOffsets.size > 1 || [...uniqueSampleCompositionTimeOffsets].some((x) => x !== 0);
+    let flags = 0;
+    flags |= 1;
+    flags |= 4 * +firstSampleFlagsPresent;
+    flags |= 256 * +sampleDurationPresent;
+    flags |= 512 * +sampleSizePresent;
+    flags |= 1024 * +sampleFlagsPresent;
+    flags |= 2048 * +sampleCompositionTimeOffsetsPresent;
+    return fullBox("trun", 1, flags, [
+      u32(track.currentChunk.samples.length),
+      // Sample count
+      u32(track.currentChunk.offset - track.currentChunk.moofOffset || 0),
+      // Data offset
+      firstSampleFlagsPresent ? u32(allSampleFlags[0]) : [],
+      track.currentChunk.samples.map((_, i) => [
+        sampleDurationPresent ? u32(allSampleDurations[i]) : [],
+        // Sample duration
+        sampleSizePresent ? u32(allSampleSizes[i]) : [],
+        // Sample size
+        sampleFlagsPresent ? u32(allSampleFlags[i]) : [],
+        // Sample flags
+        // Sample composition time offsets
+        sampleCompositionTimeOffsetsPresent ? i32(allSampleCompositionTimeOffsets[i]) : []
+      ])
+    ]);
+  };
+  var mfra = (tracks) => {
+    return box("mfra", null, [
+      ...tracks.map(tfra),
+      mfro()
+    ]);
+  };
+  var tfra = (track, trackIndex) => {
+    let version = 1;
+    return fullBox("tfra", version, 0, [
+      u32(track.id),
+      // Track ID
+      u32(63),
+      // This specifies that traf number, trun number and sample number are 32-bit ints
+      u32(track.finalizedChunks.length),
+      // Number of entries
+      track.finalizedChunks.map((chunk) => [
+        u64(intoTimescale(chunk.startTimestamp, track.timescale)),
+        // Time
+        u64(chunk.moofOffset),
+        // moof offset
+        u32(trackIndex + 1),
+        // traf number
+        u32(1),
+        // trun number
+        u32(1)
+        // Sample number
+      ])
+    ]);
+  };
+  var mfro = () => {
+    return fullBox("mfro", 0, 0, [
+      // This value needs to be overwritten manually from the outside, where the actual size of the enclosing mfra box
+      // is known
+      u32(0)
+      // Size
+    ]);
+  };
+  var VIDEO_CODEC_TO_BOX_NAME = {
+    "avc": "avc1",
+    "hevc": "hvc1",
+    "vp9": "vp09",
+    "av1": "av01"
+  };
+  var VIDEO_CODEC_TO_CONFIGURATION_BOX = {
+    "avc": avcC,
+    "hevc": hvcC,
+    "vp9": vpcC,
+    "av1": av1C
+  };
+  var AUDIO_CODEC_TO_BOX_NAME = {
+    "aac": "mp4a",
+    "opus": "Opus"
+  };
+  var AUDIO_CODEC_TO_CONFIGURATION_BOX = {
+    "aac": esds,
+    "opus": dOps
+  };
+
+  // src/target.ts
+  var isTarget = Symbol("isTarget");
+  var Target = class {
+  };
+  isTarget;
+  var ArrayBufferTarget = class extends Target {
+    constructor() {
+      super(...arguments);
+      this.buffer = null;
+    }
+  };
+  var StreamTarget = class extends Target {
+    constructor(options) {
+      super();
+      this.options = options;
+      if (typeof options !== "object") {
+        throw new TypeError("StreamTarget requires an options object to be passed to its constructor.");
+      }
+      if (options.onData) {
+        if (typeof options.onData !== "function") {
+          throw new TypeError("options.onData, when provided, must be a function.");
+        }
+        if (options.onData.length < 2) {
+          throw new TypeError(
+            "options.onData, when provided, must be a function that takes in at least two arguments (data and position). Ignoring the position argument, which specifies the byte offset at which the data is to be written, can lead to broken outputs."
+          );
+        }
+      }
+      if (options.chunked !== void 0 && typeof options.chunked !== "boolean") {
+        throw new TypeError("options.chunked, when provided, must be a boolean.");
+      }
+      if (options.chunkSize !== void 0 && (!Number.isInteger(options.chunkSize) || options.chunkSize < 1024)) {
+        throw new TypeError("options.chunkSize, when provided, must be an integer and not smaller than 1024.");
+      }
+    }
+  };
+  var FileSystemWritableFileStreamTarget = class extends Target {
+    constructor(stream, options) {
+      super();
+      this.stream = stream;
+      this.options = options;
+      if (!(stream instanceof FileSystemWritableFileStream)) {
+        throw new TypeError("FileSystemWritableFileStreamTarget requires a FileSystemWritableFileStream instance.");
+      }
+      if (options !== void 0 && typeof options !== "object") {
+        throw new TypeError("FileSystemWritableFileStreamTarget's options, when provided, must be an object.");
+      }
+      if (options) {
+        if (options.chunkSize !== void 0 && (!Number.isInteger(options.chunkSize) || options.chunkSize <= 0)) {
+          throw new TypeError("options.chunkSize, when provided, must be a positive integer");
+        }
+      }
+    }
+  };
+
+  // src/writer.ts
+  var _helper, _helperView;
+  var Writer = class {
+    constructor() {
+      this.pos = 0;
+      __privateAdd(this, _helper, new Uint8Array(8));
+      __privateAdd(this, _helperView, new DataView(__privateGet(this, _helper).buffer));
+      /**
+       * Stores the position from the start of the file to where boxes elements have been written. This is used to
+       * rewrite/edit elements that were already added before, and to measure sizes of things.
+       */
+      this.offsets = /* @__PURE__ */ new WeakMap();
+    }
+    /** Sets the current position for future writes to a new one. */
+    seek(newPos) {
+      this.pos = newPos;
+    }
+    writeU32(value) {
+      __privateGet(this, _helperView).setUint32(0, value, false);
+      this.write(__privateGet(this, _helper).subarray(0, 4));
+    }
+    writeU64(value) {
+      __privateGet(this, _helperView).setUint32(0, Math.floor(value / 2 ** 32), false);
+      __privateGet(this, _helperView).setUint32(4, value, false);
+      this.write(__privateGet(this, _helper).subarray(0, 8));
+    }
+    writeAscii(text) {
+      for (let i = 0; i < text.length; i++) {
+        __privateGet(this, _helperView).setUint8(i % 8, text.charCodeAt(i));
+        if (i % 8 === 7)
+          this.write(__privateGet(this, _helper));
+      }
+      if (text.length % 8 !== 0) {
+        this.write(__privateGet(this, _helper).subarray(0, text.length % 8));
+      }
+    }
+    writeBox(box2) {
+      this.offsets.set(box2, this.pos);
+      if (box2.contents && !box2.children) {
+        this.writeBoxHeader(box2, box2.size ?? box2.contents.byteLength + 8);
+        this.write(box2.contents);
+      } else {
+        let startPos = this.pos;
+        this.writeBoxHeader(box2, 0);
+        if (box2.contents)
+          this.write(box2.contents);
+        if (box2.children) {
+          for (let child of box2.children)
+            if (child)
+              this.writeBox(child);
+        }
+        let endPos = this.pos;
+        let size = box2.size ?? endPos - startPos;
+        this.seek(startPos);
+        this.writeBoxHeader(box2, size);
+        this.seek(endPos);
+      }
+    }
+    writeBoxHeader(box2, size) {
+      this.writeU32(box2.largeSize ? 1 : size);
+      this.writeAscii(box2.type);
+      if (box2.largeSize)
+        this.writeU64(size);
+    }
+    measureBoxHeader(box2) {
+      return 8 + (box2.largeSize ? 8 : 0);
+    }
+    patchBox(box2) {
+      let endPos = this.pos;
+      this.seek(this.offsets.get(box2));
+      this.writeBox(box2);
+      this.seek(endPos);
+    }
+    measureBox(box2) {
+      if (box2.contents && !box2.children) {
+        let headerSize = this.measureBoxHeader(box2);
+        return headerSize + box2.contents.byteLength;
+      } else {
+        let result = this.measureBoxHeader(box2);
+        if (box2.contents)
+          result += box2.contents.byteLength;
+        if (box2.children) {
+          for (let child of box2.children)
+            if (child)
+              result += this.measureBox(child);
+        }
+        return result;
+      }
+    }
+  };
+  _helper = new WeakMap();
+  _helperView = new WeakMap();
+  var _target, _buffer, _bytes, _maxPos, _ensureSize, ensureSize_fn;
+  var ArrayBufferTargetWriter = class extends Writer {
+    constructor(target) {
+      super();
+      __privateAdd(this, _ensureSize);
+      __privateAdd(this, _target, void 0);
+      __privateAdd(this, _buffer, new ArrayBuffer(2 ** 16));
+      __privateAdd(this, _bytes, new Uint8Array(__privateGet(this, _buffer)));
+      __privateAdd(this, _maxPos, 0);
+      __privateSet(this, _target, target);
+    }
+    write(data) {
+      __privateMethod(this, _ensureSize, ensureSize_fn).call(this, this.pos + data.byteLength);
+      __privateGet(this, _bytes).set(data, this.pos);
+      this.pos += data.byteLength;
+      __privateSet(this, _maxPos, Math.max(__privateGet(this, _maxPos), this.pos));
+    }
+    finalize() {
+      __privateMethod(this, _ensureSize, ensureSize_fn).call(this, this.pos);
+      __privateGet(this, _target).buffer = __privateGet(this, _buffer).slice(0, Math.max(__privateGet(this, _maxPos), this.pos));
+    }
+  };
+  _target = new WeakMap();
+  _buffer = new WeakMap();
+  _bytes = new WeakMap();
+  _maxPos = new WeakMap();
+  _ensureSize = new WeakSet();
+  ensureSize_fn = function(size) {
+    let newLength = __privateGet(this, _buffer).byteLength;
+    while (newLength < size)
+      newLength *= 2;
+    if (newLength === __privateGet(this, _buffer).byteLength)
+      return;
+    let newBuffer = new ArrayBuffer(newLength);
+    let newBytes = new Uint8Array(newBuffer);
+    newBytes.set(__privateGet(this, _bytes), 0);
+    __privateSet(this, _buffer, newBuffer);
+    __privateSet(this, _bytes, newBytes);
+  };
+  var DEFAULT_CHUNK_SIZE = 2 ** 24;
+  var MAX_CHUNKS_AT_ONCE = 2;
+  var _target2, _sections, _chunked, _chunkSize, _chunks, _writeDataIntoChunks, writeDataIntoChunks_fn, _insertSectionIntoChunk, insertSectionIntoChunk_fn, _createChunk, createChunk_fn, _flushChunks, flushChunks_fn;
+  var StreamTargetWriter = class extends Writer {
+    constructor(target) {
+      super();
+      __privateAdd(this, _writeDataIntoChunks);
+      __privateAdd(this, _insertSectionIntoChunk);
+      __privateAdd(this, _createChunk);
+      __privateAdd(this, _flushChunks);
+      __privateAdd(this, _target2, void 0);
+      __privateAdd(this, _sections, []);
+      __privateAdd(this, _chunked, void 0);
+      __privateAdd(this, _chunkSize, void 0);
+      /**
+       * The data is divided up into fixed-size chunks, whose contents are first filled in RAM and then flushed out.
+       * A chunk is flushed if all of its contents have been written.
+       */
+      __privateAdd(this, _chunks, []);
+      __privateSet(this, _target2, target);
+      __privateSet(this, _chunked, target.options?.chunked ?? false);
+      __privateSet(this, _chunkSize, target.options?.chunkSize ?? DEFAULT_CHUNK_SIZE);
+    }
+    write(data) {
+      __privateGet(this, _sections).push({
+        data: data.slice(),
+        start: this.pos
+      });
+      this.pos += data.byteLength;
+    }
+    flush() {
+      if (__privateGet(this, _sections).length === 0)
+        return;
+      let chunks = [];
+      let sorted = [...__privateGet(this, _sections)].sort((a, b) => a.start - b.start);
+      chunks.push({
+        start: sorted[0].start,
+        size: sorted[0].data.byteLength
+      });
+      for (let i = 1; i < sorted.length; i++) {
+        let lastChunk = chunks[chunks.length - 1];
+        let section = sorted[i];
+        if (section.start <= lastChunk.start + lastChunk.size) {
+          lastChunk.size = Math.max(lastChunk.size, section.start + section.data.byteLength - lastChunk.start);
+        } else {
+          chunks.push({
+            start: section.start,
+            size: section.data.byteLength
+          });
+        }
+      }
+      for (let chunk of chunks) {
+        chunk.data = new Uint8Array(chunk.size);
+        for (let section of __privateGet(this, _sections)) {
+          if (chunk.start <= section.start && section.start < chunk.start + chunk.size) {
+            chunk.data.set(section.data, section.start - chunk.start);
+          }
+        }
+        if (__privateGet(this, _chunked)) {
+          __privateMethod(this, _writeDataIntoChunks, writeDataIntoChunks_fn).call(this, chunk.data, chunk.start);
+          __privateMethod(this, _flushChunks, flushChunks_fn).call(this);
+        } else {
+          __privateGet(this, _target2).options.onData?.(chunk.data, chunk.start);
+        }
+      }
+      __privateGet(this, _sections).length = 0;
+    }
+    finalize() {
+      if (__privateGet(this, _chunked)) {
+        __privateMethod(this, _flushChunks, flushChunks_fn).call(this, true);
+      }
+    }
+  };
+  _target2 = new WeakMap();
+  _sections = new WeakMap();
+  _chunked = new WeakMap();
+  _chunkSize = new WeakMap();
+  _chunks = new WeakMap();
+  _writeDataIntoChunks = new WeakSet();
+  writeDataIntoChunks_fn = function(data, position) {
+    let chunkIndex = __privateGet(this, _chunks).findIndex((x) => x.start <= position && position < x.start + __privateGet(this, _chunkSize));
+    if (chunkIndex === -1)
+      chunkIndex = __privateMethod(this, _createChunk, createChunk_fn).call(this, position);
+    let chunk = __privateGet(this, _chunks)[chunkIndex];
+    let relativePosition = position - chunk.start;
+    let toWrite = data.subarray(0, Math.min(__privateGet(this, _chunkSize) - relativePosition, data.byteLength));
+    chunk.data.set(toWrite, relativePosition);
+    let section = {
+      start: relativePosition,
+      end: relativePosition + toWrite.byteLength
+    };
+    __privateMethod(this, _insertSectionIntoChunk, insertSectionIntoChunk_fn).call(this, chunk, section);
+    if (chunk.written[0].start === 0 && chunk.written[0].end === __privateGet(this, _chunkSize)) {
+      chunk.shouldFlush = true;
+    }
+    if (__privateGet(this, _chunks).length > MAX_CHUNKS_AT_ONCE) {
+      for (let i = 0; i < __privateGet(this, _chunks).length - 1; i++) {
+        __privateGet(this, _chunks)[i].shouldFlush = true;
+      }
+      __privateMethod(this, _flushChunks, flushChunks_fn).call(this);
+    }
+    if (toWrite.byteLength < data.byteLength) {
+      __privateMethod(this, _writeDataIntoChunks, writeDataIntoChunks_fn).call(this, data.subarray(toWrite.byteLength), position + toWrite.byteLength);
+    }
+  };
+  _insertSectionIntoChunk = new WeakSet();
+  insertSectionIntoChunk_fn = function(chunk, section) {
+    let low = 0;
+    let high = chunk.written.length - 1;
+    let index = -1;
+    while (low <= high) {
+      let mid = Math.floor(low + (high - low + 1) / 2);
+      if (chunk.written[mid].start <= section.start) {
+        low = mid + 1;
+        index = mid;
+      } else {
+        high = mid - 1;
+      }
+    }
+    chunk.written.splice(index + 1, 0, section);
+    if (index === -1 || chunk.written[index].end < section.start)
+      index++;
+    while (index < chunk.written.length - 1 && chunk.written[index].end >= chunk.written[index + 1].start) {
+      chunk.written[index].end = Math.max(chunk.written[index].end, chunk.written[index + 1].end);
+      chunk.written.splice(index + 1, 1);
+    }
+  };
+  _createChunk = new WeakSet();
+  createChunk_fn = function(includesPosition) {
+    let start = Math.floor(includesPosition / __privateGet(this, _chunkSize)) * __privateGet(this, _chunkSize);
+    let chunk = {
+      start,
+      data: new Uint8Array(__privateGet(this, _chunkSize)),
+      written: [],
+      shouldFlush: false
+    };
+    __privateGet(this, _chunks).push(chunk);
+    __privateGet(this, _chunks).sort((a, b) => a.start - b.start);
+    return __privateGet(this, _chunks).indexOf(chunk);
+  };
+  _flushChunks = new WeakSet();
+  flushChunks_fn = function(force = false) {
+    for (let i = 0; i < __privateGet(this, _chunks).length; i++) {
+      let chunk = __privateGet(this, _chunks)[i];
+      if (!chunk.shouldFlush && !force)
+        continue;
+      for (let section of chunk.written) {
+        __privateGet(this, _target2).options.onData?.(
+          chunk.data.subarray(section.start, section.end),
+          chunk.start + section.start
+        );
+      }
+      __privateGet(this, _chunks).splice(i--, 1);
+    }
+  };
+  var FileSystemWritableFileStreamTargetWriter = class extends StreamTargetWriter {
+    constructor(target) {
+      super(new StreamTarget({
+        onData: (data, position) => target.stream.write({
+          type: "write",
+          data,
+          position
+        }),
+        chunked: true,
+        chunkSize: target.options?.chunkSize
+      }));
+    }
+  };
+
+  // src/muxer.ts
+  var GLOBAL_TIMESCALE = 1e3;
+  var SUPPORTED_VIDEO_CODECS = ["avc", "hevc", "vp9", "av1"];
+  var SUPPORTED_AUDIO_CODECS = ["aac", "opus"];
+  var TIMESTAMP_OFFSET = 2082844800;
+  var FIRST_TIMESTAMP_BEHAVIORS = ["strict", "offset", "cross-track-offset"];
+  var _options, _writer, _ftypSize, _mdat, _videoTrack, _audioTrack, _creationTime, _finalizedChunks, _nextFragmentNumber, _videoSampleQueue, _audioSampleQueue, _finalized, _validateOptions, validateOptions_fn, _writeHeader, writeHeader_fn, _computeMoovSizeUpperBound, computeMoovSizeUpperBound_fn, _prepareTracks, prepareTracks_fn, _generateMpeg4AudioSpecificConfig, generateMpeg4AudioSpecificConfig_fn, _createSampleForTrack, createSampleForTrack_fn, _addSampleToTrack, addSampleToTrack_fn, _validateTimestamp, validateTimestamp_fn, _finalizeCurrentChunk, finalizeCurrentChunk_fn, _finalizeFragment, finalizeFragment_fn, _maybeFlushStreamingTargetWriter, maybeFlushStreamingTargetWriter_fn, _ensureNotFinalized, ensureNotFinalized_fn;
+  var Muxer = class {
+    constructor(options) {
+      __privateAdd(this, _validateOptions);
+      __privateAdd(this, _writeHeader);
+      __privateAdd(this, _computeMoovSizeUpperBound);
+      __privateAdd(this, _prepareTracks);
+      // https://wiki.multimedia.cx/index.php/MPEG-4_Audio
+      __privateAdd(this, _generateMpeg4AudioSpecificConfig);
+      __privateAdd(this, _createSampleForTrack);
+      __privateAdd(this, _addSampleToTrack);
+      __privateAdd(this, _validateTimestamp);
+      __privateAdd(this, _finalizeCurrentChunk);
+      __privateAdd(this, _finalizeFragment);
+      __privateAdd(this, _maybeFlushStreamingTargetWriter);
+      __privateAdd(this, _ensureNotFinalized);
+      __privateAdd(this, _options, void 0);
+      __privateAdd(this, _writer, void 0);
+      __privateAdd(this, _ftypSize, void 0);
+      __privateAdd(this, _mdat, void 0);
+      __privateAdd(this, _videoTrack, null);
+      __privateAdd(this, _audioTrack, null);
+      __privateAdd(this, _creationTime, Math.floor(Date.now() / 1e3) + TIMESTAMP_OFFSET);
+      __privateAdd(this, _finalizedChunks, []);
+      // Fields for fragmented MP4:
+      __privateAdd(this, _nextFragmentNumber, 1);
+      __privateAdd(this, _videoSampleQueue, []);
+      __privateAdd(this, _audioSampleQueue, []);
+      __privateAdd(this, _finalized, false);
+      __privateMethod(this, _validateOptions, validateOptions_fn).call(this, options);
+      options.video = deepClone(options.video);
+      options.audio = deepClone(options.audio);
+      options.fastStart = deepClone(options.fastStart);
+      this.target = options.target;
+      __privateSet(this, _options, {
+        firstTimestampBehavior: "strict",
+        ...options
+      });
+      if (options.target instanceof ArrayBufferTarget) {
+        __privateSet(this, _writer, new ArrayBufferTargetWriter(options.target));
+      } else if (options.target instanceof StreamTarget) {
+        __privateSet(this, _writer, new StreamTargetWriter(options.target));
+      } else if (options.target instanceof FileSystemWritableFileStreamTarget) {
+        __privateSet(this, _writer, new FileSystemWritableFileStreamTargetWriter(options.target));
+      } else {
+        throw new Error(`Invalid target: ${options.target}`);
+      }
+      __privateMethod(this, _prepareTracks, prepareTracks_fn).call(this);
+      __privateMethod(this, _writeHeader, writeHeader_fn).call(this);
+    }
+    addVideoChunk(sample, meta, timestamp, compositionTimeOffset) {
+      if (!(sample instanceof EncodedVideoChunk)) {
+        throw new TypeError("addVideoChunk's first argument (sample) must be of type EncodedVideoChunk.");
+      }
+      if (meta && typeof meta !== "object") {
+        throw new TypeError("addVideoChunk's second argument (meta), when provided, must be an object.");
+      }
+      if (timestamp !== void 0 && (!Number.isFinite(timestamp) || timestamp < 0)) {
+        throw new TypeError(
+          "addVideoChunk's third argument (timestamp), when provided, must be a non-negative real number."
+        );
+      }
+      if (compositionTimeOffset !== void 0 && !Number.isFinite(compositionTimeOffset)) {
+        throw new TypeError(
+          "addVideoChunk's fourth argument (compositionTimeOffset), when provided, must be a real number."
+        );
+      }
+      let data = new Uint8Array(sample.byteLength);
+      sample.copyTo(data);
+      this.addVideoChunkRaw(
+        data,
+        sample.type,
+        timestamp ?? sample.timestamp,
+        sample.duration,
+        meta,
+        compositionTimeOffset
+      );
+    }
+    addVideoChunkRaw(data, type, timestamp, duration, meta, compositionTimeOffset) {
+      if (!(data instanceof Uint8Array)) {
+        throw new TypeError("addVideoChunkRaw's first argument (data) must be an instance of Uint8Array.");
+      }
+      if (type !== "key" && type !== "delta") {
+        throw new TypeError("addVideoChunkRaw's second argument (type) must be either 'key' or 'delta'.");
+      }
+      if (!Number.isFinite(timestamp) || timestamp < 0) {
+        throw new TypeError("addVideoChunkRaw's third argument (timestamp) must be a non-negative real number.");
+      }
+      if (!Number.isFinite(duration) || duration < 0) {
+        throw new TypeError("addVideoChunkRaw's fourth argument (duration) must be a non-negative real number.");
+      }
+      if (meta && typeof meta !== "object") {
+        throw new TypeError("addVideoChunkRaw's fifth argument (meta), when provided, must be an object.");
+      }
+      if (compositionTimeOffset !== void 0 && !Number.isFinite(compositionTimeOffset)) {
+        throw new TypeError(
+          "addVideoChunkRaw's sixth argument (compositionTimeOffset), when provided, must be a real number."
+        );
+      }
+      __privateMethod(this, _ensureNotFinalized, ensureNotFinalized_fn).call(this);
+      if (!__privateGet(this, _options).video)
+        throw new Error("No video track declared.");
+      if (typeof __privateGet(this, _options).fastStart === "object" && __privateGet(this, _videoTrack).samples.length === __privateGet(this, _options).fastStart.expectedVideoChunks) {
+        throw new Error(`Cannot add more video chunks than specified in 'fastStart' (${__privateGet(this, _options).fastStart.expectedVideoChunks}).`);
+      }
+      let videoSample = __privateMethod(this, _createSampleForTrack, createSampleForTrack_fn).call(this, __privateGet(this, _videoTrack), data, type, timestamp, duration, meta, compositionTimeOffset);
+      if (__privateGet(this, _options).fastStart === "fragmented" && __privateGet(this, _audioTrack)) {
+        while (__privateGet(this, _audioSampleQueue).length > 0 && __privateGet(this, _audioSampleQueue)[0].decodeTimestamp <= videoSample.decodeTimestamp) {
+          let audioSample = __privateGet(this, _audioSampleQueue).shift();
+          __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _audioTrack), audioSample);
+        }
+        if (videoSample.decodeTimestamp <= __privateGet(this, _audioTrack).lastDecodeTimestamp) {
+          __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _videoTrack), videoSample);
+        } else {
+          __privateGet(this, _videoSampleQueue).push(videoSample);
+        }
+      } else {
+        __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _videoTrack), videoSample);
+      }
+    }
+    addAudioChunk(sample, meta, timestamp) {
+      if (!(sample instanceof EncodedAudioChunk)) {
+        throw new TypeError("addAudioChunk's first argument (sample) must be of type EncodedAudioChunk.");
+      }
+      if (meta && typeof meta !== "object") {
+        throw new TypeError("addAudioChunk's second argument (meta), when provided, must be an object.");
+      }
+      if (timestamp !== void 0 && (!Number.isFinite(timestamp) || timestamp < 0)) {
+        throw new TypeError(
+          "addAudioChunk's third argument (timestamp), when provided, must be a non-negative real number."
+        );
+      }
+      let data = new Uint8Array(sample.byteLength);
+      sample.copyTo(data);
+      this.addAudioChunkRaw(data, sample.type, timestamp ?? sample.timestamp, sample.duration, meta);
+    }
+    addAudioChunkRaw(data, type, timestamp, duration, meta) {
+      if (!(data instanceof Uint8Array)) {
+        throw new TypeError("addAudioChunkRaw's first argument (data) must be an instance of Uint8Array.");
+      }
+      if (type !== "key" && type !== "delta") {
+        throw new TypeError("addAudioChunkRaw's second argument (type) must be either 'key' or 'delta'.");
+      }
+      if (!Number.isFinite(timestamp) || timestamp < 0) {
+        throw new TypeError("addAudioChunkRaw's third argument (timestamp) must be a non-negative real number.");
+      }
+      if (!Number.isFinite(duration) || duration < 0) {
+        throw new TypeError("addAudioChunkRaw's fourth argument (duration) must be a non-negative real number.");
+      }
+      if (meta && typeof meta !== "object") {
+        throw new TypeError("addAudioChunkRaw's fifth argument (meta), when provided, must be an object.");
+      }
+      __privateMethod(this, _ensureNotFinalized, ensureNotFinalized_fn).call(this);
+      if (!__privateGet(this, _options).audio)
+        throw new Error("No audio track declared.");
+      if (typeof __privateGet(this, _options).fastStart === "object" && __privateGet(this, _audioTrack).samples.length === __privateGet(this, _options).fastStart.expectedAudioChunks) {
+        throw new Error(`Cannot add more audio chunks than specified in 'fastStart' (${__privateGet(this, _options).fastStart.expectedAudioChunks}).`);
+      }
+      let audioSample = __privateMethod(this, _createSampleForTrack, createSampleForTrack_fn).call(this, __privateGet(this, _audioTrack), data, type, timestamp, duration, meta);
+      if (__privateGet(this, _options).fastStart === "fragmented" && __privateGet(this, _videoTrack)) {
+        while (__privateGet(this, _videoSampleQueue).length > 0 && __privateGet(this, _videoSampleQueue)[0].decodeTimestamp <= audioSample.decodeTimestamp) {
+          let videoSample = __privateGet(this, _videoSampleQueue).shift();
+          __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _videoTrack), videoSample);
+        }
+        if (audioSample.decodeTimestamp <= __privateGet(this, _videoTrack).lastDecodeTimestamp) {
+          __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _audioTrack), audioSample);
+        } else {
+          __privateGet(this, _audioSampleQueue).push(audioSample);
+        }
+      } else {
+        __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _audioTrack), audioSample);
+      }
+    }
+    /** Finalizes the file, making it ready for use. Must be called after all video and audio chunks have been added. */
+    finalize() {
+      if (__privateGet(this, _finalized)) {
+        throw new Error("Cannot finalize a muxer more than once.");
+      }
+      if (__privateGet(this, _options).fastStart === "fragmented") {
+        for (let videoSample of __privateGet(this, _videoSampleQueue))
+          __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _videoTrack), videoSample);
+        for (let audioSample of __privateGet(this, _audioSampleQueue))
+          __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _audioTrack), audioSample);
+        __privateMethod(this, _finalizeFragment, finalizeFragment_fn).call(this, false);
+      } else {
+        if (__privateGet(this, _videoTrack))
+          __privateMethod(this, _finalizeCurrentChunk, finalizeCurrentChunk_fn).call(this, __privateGet(this, _videoTrack));
+        if (__privateGet(this, _audioTrack))
+          __privateMethod(this, _finalizeCurrentChunk, finalizeCurrentChunk_fn).call(this, __privateGet(this, _audioTrack));
+      }
+      let tracks = [__privateGet(this, _videoTrack), __privateGet(this, _audioTrack)].filter(Boolean);
+      if (__privateGet(this, _options).fastStart === "in-memory") {
+        let mdatSize;
+        for (let i = 0; i < 2; i++) {
+          let movieBox2 = moov(tracks, __privateGet(this, _creationTime));
+          let movieBoxSize = __privateGet(this, _writer).measureBox(movieBox2);
+          mdatSize = __privateGet(this, _writer).measureBox(__privateGet(this, _mdat));
+          let currentChunkPos = __privateGet(this, _writer).pos + movieBoxSize + mdatSize;
+          for (let chunk of __privateGet(this, _finalizedChunks)) {
+            chunk.offset = currentChunkPos;
+            for (let { data } of chunk.samples) {
+              currentChunkPos += data.byteLength;
+              mdatSize += data.byteLength;
+            }
+          }
+          if (currentChunkPos < 2 ** 32)
+            break;
+          if (mdatSize >= 2 ** 32)
+            __privateGet(this, _mdat).largeSize = true;
+        }
+        let movieBox = moov(tracks, __privateGet(this, _creationTime));
+        __privateGet(this, _writer).writeBox(movieBox);
+        __privateGet(this, _mdat).size = mdatSize;
+        __privateGet(this, _writer).writeBox(__privateGet(this, _mdat));
+        for (let chunk of __privateGet(this, _finalizedChunks)) {
+          for (let sample of chunk.samples) {
+            __privateGet(this, _writer).write(sample.data);
+            sample.data = null;
+          }
+        }
+      } else if (__privateGet(this, _options).fastStart === "fragmented") {
+        let startPos = __privateGet(this, _writer).pos;
+        let mfraBox = mfra(tracks);
+        __privateGet(this, _writer).writeBox(mfraBox);
+        let mfraBoxSize = __privateGet(this, _writer).pos - startPos;
+        __privateGet(this, _writer).seek(__privateGet(this, _writer).pos - 4);
+        __privateGet(this, _writer).writeU32(mfraBoxSize);
+      } else {
+        let mdatPos = __privateGet(this, _writer).offsets.get(__privateGet(this, _mdat));
+        let mdatSize = __privateGet(this, _writer).pos - mdatPos;
+        __privateGet(this, _mdat).size = mdatSize;
+        __privateGet(this, _mdat).largeSize = mdatSize >= 2 ** 32;
+        __privateGet(this, _writer).patchBox(__privateGet(this, _mdat));
+        let movieBox = moov(tracks, __privateGet(this, _creationTime));
+        if (typeof __privateGet(this, _options).fastStart === "object") {
+          __privateGet(this, _writer).seek(__privateGet(this, _ftypSize));
+          __privateGet(this, _writer).writeBox(movieBox);
+          let remainingBytes = mdatPos - __privateGet(this, _writer).pos;
+          __privateGet(this, _writer).writeBox(free(remainingBytes));
+        } else {
+          __privateGet(this, _writer).writeBox(movieBox);
+        }
+      }
+      __privateMethod(this, _maybeFlushStreamingTargetWriter, maybeFlushStreamingTargetWriter_fn).call(this);
+      __privateGet(this, _writer).finalize();
+      __privateSet(this, _finalized, true);
+    }
+  };
+  _options = new WeakMap();
+  _writer = new WeakMap();
+  _ftypSize = new WeakMap();
+  _mdat = new WeakMap();
+  _videoTrack = new WeakMap();
+  _audioTrack = new WeakMap();
+  _creationTime = new WeakMap();
+  _finalizedChunks = new WeakMap();
+  _nextFragmentNumber = new WeakMap();
+  _videoSampleQueue = new WeakMap();
+  _audioSampleQueue = new WeakMap();
+  _finalized = new WeakMap();
+  _validateOptions = new WeakSet();
+  validateOptions_fn = function(options) {
+    if (typeof options !== "object") {
+      throw new TypeError("The muxer requires an options object to be passed to its constructor.");
+    }
+    if (!(options.target instanceof Target)) {
+      throw new TypeError("The target must be provided and an instance of Target.");
+    }
+    if (options.video) {
+      if (!SUPPORTED_VIDEO_CODECS.includes(options.video.codec)) {
+        throw new TypeError(`Unsupported video codec: ${options.video.codec}`);
+      }
+      if (!Number.isInteger(options.video.width) || options.video.width <= 0) {
+        throw new TypeError(`Invalid video width: ${options.video.width}. Must be a positive integer.`);
+      }
+      if (!Number.isInteger(options.video.height) || options.video.height <= 0) {
+        throw new TypeError(`Invalid video height: ${options.video.height}. Must be a positive integer.`);
+      }
+      const videoRotation = options.video.rotation;
+      if (typeof videoRotation === "number" && ![0, 90, 180, 270].includes(videoRotation)) {
+        throw new TypeError(`Invalid video rotation: ${videoRotation}. Has to be 0, 90, 180 or 270.`);
+      } else if (Array.isArray(videoRotation) && (videoRotation.length !== 9 || videoRotation.some((value) => typeof value !== "number"))) {
+        throw new TypeError(`Invalid video transformation matrix: ${videoRotation.join()}`);
+      }
+      if (options.video.frameRate !== void 0 && (!Number.isInteger(options.video.frameRate) || options.video.frameRate <= 0)) {
+        throw new TypeError(
+          `Invalid video frame rate: ${options.video.frameRate}. Must be a positive integer.`
+        );
+      }
+    }
+    if (options.audio) {
+      if (!SUPPORTED_AUDIO_CODECS.includes(options.audio.codec)) {
+        throw new TypeError(`Unsupported audio codec: ${options.audio.codec}`);
+      }
+      if (!Number.isInteger(options.audio.numberOfChannels) || options.audio.numberOfChannels <= 0) {
+        throw new TypeError(
+          `Invalid number of audio channels: ${options.audio.numberOfChannels}. Must be a positive integer.`
+        );
+      }
+      if (!Number.isInteger(options.audio.sampleRate) || options.audio.sampleRate <= 0) {
+        throw new TypeError(
+          `Invalid audio sample rate: ${options.audio.sampleRate}. Must be a positive integer.`
+        );
+      }
+    }
+    if (options.firstTimestampBehavior && !FIRST_TIMESTAMP_BEHAVIORS.includes(options.firstTimestampBehavior)) {
+      throw new TypeError(`Invalid first timestamp behavior: ${options.firstTimestampBehavior}`);
+    }
+    if (typeof options.fastStart === "object") {
+      if (options.video) {
+        if (options.fastStart.expectedVideoChunks === void 0) {
+          throw new TypeError(`'fastStart' is an object but is missing property 'expectedVideoChunks'.`);
+        } else if (!Number.isInteger(options.fastStart.expectedVideoChunks) || options.fastStart.expectedVideoChunks < 0) {
+          throw new TypeError(`'expectedVideoChunks' must be a non-negative integer.`);
+        }
+      }
+      if (options.audio) {
+        if (options.fastStart.expectedAudioChunks === void 0) {
+          throw new TypeError(`'fastStart' is an object but is missing property 'expectedAudioChunks'.`);
+        } else if (!Number.isInteger(options.fastStart.expectedAudioChunks) || options.fastStart.expectedAudioChunks < 0) {
+          throw new TypeError(`'expectedAudioChunks' must be a non-negative integer.`);
+        }
+      }
+    } else if (![false, "in-memory", "fragmented"].includes(options.fastStart)) {
+      throw new TypeError(`'fastStart' option must be false, 'in-memory', 'fragmented' or an object.`);
+    }
+    if (options.minFragmentDuration !== void 0 && (!Number.isFinite(options.minFragmentDuration) || options.minFragmentDuration < 0)) {
+      throw new TypeError(`'minFragmentDuration' must be a non-negative number.`);
+    }
+  };
+  _writeHeader = new WeakSet();
+  writeHeader_fn = function() {
+    __privateGet(this, _writer).writeBox(ftyp({
+      holdsAvc: __privateGet(this, _options).video?.codec === "avc",
+      fragmented: __privateGet(this, _options).fastStart === "fragmented"
+    }));
+    __privateSet(this, _ftypSize, __privateGet(this, _writer).pos);
+    if (__privateGet(this, _options).fastStart === "in-memory") {
+      __privateSet(this, _mdat, mdat(false));
+    } else if (__privateGet(this, _options).fastStart === "fragmented") {
+    } else {
+      if (typeof __privateGet(this, _options).fastStart === "object") {
+        let moovSizeUpperBound = __privateMethod(this, _computeMoovSizeUpperBound, computeMoovSizeUpperBound_fn).call(this);
+        __privateGet(this, _writer).seek(__privateGet(this, _writer).pos + moovSizeUpperBound);
+      }
+      __privateSet(this, _mdat, mdat(true));
+      __privateGet(this, _writer).writeBox(__privateGet(this, _mdat));
+    }
+    __privateMethod(this, _maybeFlushStreamingTargetWriter, maybeFlushStreamingTargetWriter_fn).call(this);
+  };
+  _computeMoovSizeUpperBound = new WeakSet();
+  computeMoovSizeUpperBound_fn = function() {
+    if (typeof __privateGet(this, _options).fastStart !== "object")
+      return;
+    let upperBound = 0;
+    let sampleCounts = [
+      __privateGet(this, _options).fastStart.expectedVideoChunks,
+      __privateGet(this, _options).fastStart.expectedAudioChunks
+    ];
+    for (let n of sampleCounts) {
+      if (!n)
+        continue;
+      upperBound += (4 + 4) * Math.ceil(2 / 3 * n);
+      upperBound += 4 * n;
+      upperBound += (4 + 4 + 4) * Math.ceil(2 / 3 * n);
+      upperBound += 4 * n;
+      upperBound += 8 * n;
+    }
+    upperBound += 4096;
+    return upperBound;
+  };
+  _prepareTracks = new WeakSet();
+  prepareTracks_fn = function() {
+    if (__privateGet(this, _options).video) {
+      __privateSet(this, _videoTrack, {
+        id: 1,
+        info: {
+          type: "video",
+          codec: __privateGet(this, _options).video.codec,
+          width: __privateGet(this, _options).video.width,
+          height: __privateGet(this, _options).video.height,
+          rotation: __privateGet(this, _options).video.rotation ?? 0,
+          decoderConfig: null
+        },
+        // The fallback contains many common frame rates as factors
+        timescale: __privateGet(this, _options).video.frameRate ?? 57600,
+        samples: [],
+        finalizedChunks: [],
+        currentChunk: null,
+        firstDecodeTimestamp: void 0,
+        lastDecodeTimestamp: -1,
+        timeToSampleTable: [],
+        compositionTimeOffsetTable: [],
+        lastTimescaleUnits: null,
+        lastSample: null,
+        compactlyCodedChunkTable: []
+      });
+    }
+    if (__privateGet(this, _options).audio) {
+      __privateSet(this, _audioTrack, {
+        id: __privateGet(this, _options).video ? 2 : 1,
+        info: {
+          type: "audio",
+          codec: __privateGet(this, _options).audio.codec,
+          numberOfChannels: __privateGet(this, _options).audio.numberOfChannels,
+          sampleRate: __privateGet(this, _options).audio.sampleRate,
+          decoderConfig: null
+        },
+        timescale: __privateGet(this, _options).audio.sampleRate,
+        samples: [],
+        finalizedChunks: [],
+        currentChunk: null,
+        firstDecodeTimestamp: void 0,
+        lastDecodeTimestamp: -1,
+        timeToSampleTable: [],
+        compositionTimeOffsetTable: [],
+        lastTimescaleUnits: null,
+        lastSample: null,
+        compactlyCodedChunkTable: []
+      });
+      if (__privateGet(this, _options).audio.codec === "aac") {
+        let guessedCodecPrivate = __privateMethod(this, _generateMpeg4AudioSpecificConfig, generateMpeg4AudioSpecificConfig_fn).call(
+          this,
+          2,
+          // Object type for AAC-LC, since it's the most common
+          __privateGet(this, _options).audio.sampleRate,
+          __privateGet(this, _options).audio.numberOfChannels
+        );
+        __privateGet(this, _audioTrack).info.decoderConfig = {
+          codec: __privateGet(this, _options).audio.codec,
+          description: guessedCodecPrivate,
+          numberOfChannels: __privateGet(this, _options).audio.numberOfChannels,
+          sampleRate: __privateGet(this, _options).audio.sampleRate
+        };
+      }
+    }
+  };
+  _generateMpeg4AudioSpecificConfig = new WeakSet();
+  generateMpeg4AudioSpecificConfig_fn = function(objectType, sampleRate, numberOfChannels) {
+    let frequencyIndices = [96e3, 88200, 64e3, 48e3, 44100, 32e3, 24e3, 22050, 16e3, 12e3, 11025, 8e3, 7350];
+    let frequencyIndex = frequencyIndices.indexOf(sampleRate);
+    let channelConfig = numberOfChannels;
+    let configBits = "";
+    configBits += objectType.toString(2).padStart(5, "0");
+    configBits += frequencyIndex.toString(2).padStart(4, "0");
+    if (frequencyIndex === 15)
+      configBits += sampleRate.toString(2).padStart(24, "0");
+    configBits += channelConfig.toString(2).padStart(4, "0");
+    let paddingLength = Math.ceil(configBits.length / 8) * 8;
+    configBits = configBits.padEnd(paddingLength, "0");
+    let configBytes = new Uint8Array(configBits.length / 8);
+    for (let i = 0; i < configBits.length; i += 8) {
+      configBytes[i / 8] = parseInt(configBits.slice(i, i + 8), 2);
+    }
+    return configBytes;
+  };
+  _createSampleForTrack = new WeakSet();
+  createSampleForTrack_fn = function(track, data, type, timestamp, duration, meta, compositionTimeOffset) {
+    let presentationTimestampInSeconds = timestamp / 1e6;
+    let decodeTimestampInSeconds = (timestamp - (compositionTimeOffset ?? 0)) / 1e6;
+    let durationInSeconds = duration / 1e6;
+    let adjusted = __privateMethod(this, _validateTimestamp, validateTimestamp_fn).call(this, presentationTimestampInSeconds, decodeTimestampInSeconds, track);
+    presentationTimestampInSeconds = adjusted.presentationTimestamp;
+    decodeTimestampInSeconds = adjusted.decodeTimestamp;
+    if (meta?.decoderConfig) {
+      if (track.info.decoderConfig === null) {
+        track.info.decoderConfig = meta.decoderConfig;
+      } else {
+        Object.assign(track.info.decoderConfig, meta.decoderConfig);
+      }
+    }
+    let sample = {
+      presentationTimestamp: presentationTimestampInSeconds,
+      decodeTimestamp: decodeTimestampInSeconds,
+      duration: durationInSeconds,
+      data,
+      size: data.byteLength,
+      type,
+      // Will be refined once the next sample comes in
+      timescaleUnitsToNextSample: intoTimescale(durationInSeconds, track.timescale)
+    };
+    return sample;
+  };
+  _addSampleToTrack = new WeakSet();
+  addSampleToTrack_fn = function(track, sample) {
+    if (__privateGet(this, _options).fastStart !== "fragmented") {
+      track.samples.push(sample);
+    }
+    const sampleCompositionTimeOffset = intoTimescale(sample.presentationTimestamp - sample.decodeTimestamp, track.timescale);
+    if (track.lastTimescaleUnits !== null) {
+      let timescaleUnits = intoTimescale(sample.decodeTimestamp, track.timescale, false);
+      let delta = Math.round(timescaleUnits - track.lastTimescaleUnits);
+      track.lastTimescaleUnits += delta;
+      track.lastSample.timescaleUnitsToNextSample = delta;
+      if (__privateGet(this, _options).fastStart !== "fragmented") {
+        let lastTableEntry = last(track.timeToSampleTable);
+        if (lastTableEntry.sampleCount === 1) {
+          lastTableEntry.sampleDelta = delta;
+          lastTableEntry.sampleCount++;
+        } else if (lastTableEntry.sampleDelta === delta) {
+          lastTableEntry.sampleCount++;
+        } else {
+          lastTableEntry.sampleCount--;
+          track.timeToSampleTable.push({
+            sampleCount: 2,
+            sampleDelta: delta
+          });
+        }
+        const lastCompositionTimeOffsetTableEntry = last(track.compositionTimeOffsetTable);
+        if (lastCompositionTimeOffsetTableEntry.sampleCompositionTimeOffset === sampleCompositionTimeOffset) {
+          lastCompositionTimeOffsetTableEntry.sampleCount++;
+        } else {
+          track.compositionTimeOffsetTable.push({
+            sampleCount: 1,
+            sampleCompositionTimeOffset
+          });
+        }
+      }
+    } else {
+      track.lastTimescaleUnits = 0;
+      if (__privateGet(this, _options).fastStart !== "fragmented") {
+        track.timeToSampleTable.push({
+          sampleCount: 1,
+          sampleDelta: intoTimescale(sample.duration, track.timescale)
+        });
+        track.compositionTimeOffsetTable.push({
+          sampleCount: 1,
+          sampleCompositionTimeOffset
+        });
+      }
+    }
+    track.lastSample = sample;
+    let beginNewChunk = false;
+    if (!track.currentChunk) {
+      beginNewChunk = true;
+    } else {
+      let currentChunkDuration = sample.presentationTimestamp - track.currentChunk.startTimestamp;
+      if (__privateGet(this, _options).fastStart === "fragmented") {
+        let mostImportantTrack = __privateGet(this, _videoTrack) ?? __privateGet(this, _audioTrack);
+        const chunkDuration = __privateGet(this, _options).minFragmentDuration ?? 1;
+        if (track === mostImportantTrack && sample.type === "key" && currentChunkDuration >= chunkDuration) {
+          beginNewChunk = true;
+          __privateMethod(this, _finalizeFragment, finalizeFragment_fn).call(this);
+        }
+      } else {
+        beginNewChunk = currentChunkDuration >= 0.5;
+      }
+    }
+    if (beginNewChunk) {
+      if (track.currentChunk) {
+        __privateMethod(this, _finalizeCurrentChunk, finalizeCurrentChunk_fn).call(this, track);
+      }
+      track.currentChunk = {
+        startTimestamp: sample.presentationTimestamp,
+        samples: []
+      };
+    }
+    track.currentChunk.samples.push(sample);
+  };
+  _validateTimestamp = new WeakSet();
+  validateTimestamp_fn = function(presentationTimestamp, decodeTimestamp, track) {
+    const strictTimestampBehavior = __privateGet(this, _options).firstTimestampBehavior === "strict";
+    const noLastDecodeTimestamp = track.lastDecodeTimestamp === -1;
+    const timestampNonZero = decodeTimestamp !== 0;
+    if (strictTimestampBehavior && noLastDecodeTimestamp && timestampNonZero) {
+      throw new Error(
+        `The first chunk for your media track must have a timestamp of 0 (received DTS=${decodeTimestamp}).Non-zero first timestamps are often caused by directly piping frames or audio data from a MediaStreamTrack into the encoder. Their timestamps are typically relative to the age of thedocument, which is probably what you want.
+
+If you want to offset all timestamps of a track such that the first one is zero, set firstTimestampBehavior: 'offset' in the options.
+`
+      );
+    } else if (__privateGet(this, _options).firstTimestampBehavior === "offset" || __privateGet(this, _options).firstTimestampBehavior === "cross-track-offset") {
+      if (track.firstDecodeTimestamp === void 0) {
+        track.firstDecodeTimestamp = decodeTimestamp;
+      }
+      let baseDecodeTimestamp;
+      if (__privateGet(this, _options).firstTimestampBehavior === "offset") {
+        baseDecodeTimestamp = track.firstDecodeTimestamp;
+      } else {
+        baseDecodeTimestamp = Math.min(
+          __privateGet(this, _videoTrack)?.firstDecodeTimestamp ?? Infinity,
+          __privateGet(this, _audioTrack)?.firstDecodeTimestamp ?? Infinity
+        );
+      }
+      decodeTimestamp -= baseDecodeTimestamp;
+      presentationTimestamp -= baseDecodeTimestamp;
+    }
+    if (decodeTimestamp < track.lastDecodeTimestamp) {
+      throw new Error(
+        `Timestamps must be monotonically increasing (DTS went from ${track.lastDecodeTimestamp * 1e6} to ${decodeTimestamp * 1e6}).`
+      );
+    }
+    track.lastDecodeTimestamp = decodeTimestamp;
+    return { presentationTimestamp, decodeTimestamp };
+  };
+  _finalizeCurrentChunk = new WeakSet();
+  finalizeCurrentChunk_fn = function(track) {
+    if (__privateGet(this, _options).fastStart === "fragmented") {
+      throw new Error("Can't finalize individual chunks if 'fastStart' is set to 'fragmented'.");
+    }
+    if (!track.currentChunk)
+      return;
+    track.finalizedChunks.push(track.currentChunk);
+    __privateGet(this, _finalizedChunks).push(track.currentChunk);
+    if (track.compactlyCodedChunkTable.length === 0 || last(track.compactlyCodedChunkTable).samplesPerChunk !== track.currentChunk.samples.length) {
+      track.compactlyCodedChunkTable.push({
+        firstChunk: track.finalizedChunks.length,
+        // 1-indexed
+        samplesPerChunk: track.currentChunk.samples.length
+      });
+    }
+    if (__privateGet(this, _options).fastStart === "in-memory") {
+      track.currentChunk.offset = 0;
+      return;
+    }
+    track.currentChunk.offset = __privateGet(this, _writer).pos;
+    for (let sample of track.currentChunk.samples) {
+      __privateGet(this, _writer).write(sample.data);
+      sample.data = null;
+    }
+    __privateMethod(this, _maybeFlushStreamingTargetWriter, maybeFlushStreamingTargetWriter_fn).call(this);
+  };
+  _finalizeFragment = new WeakSet();
+  finalizeFragment_fn = function(flushStreamingWriter = true) {
+    if (__privateGet(this, _options).fastStart !== "fragmented") {
+      throw new Error("Can't finalize a fragment unless 'fastStart' is set to 'fragmented'.");
+    }
+    let tracks = [__privateGet(this, _videoTrack), __privateGet(this, _audioTrack)].filter((track) => track && track.currentChunk);
+    if (tracks.length === 0)
+      return;
+    let fragmentNumber = __privateWrapper(this, _nextFragmentNumber)._++;
+    if (fragmentNumber === 1) {
+      let movieBox = moov(tracks, __privateGet(this, _creationTime), true);
+      __privateGet(this, _writer).writeBox(movieBox);
+    }
+    let moofOffset = __privateGet(this, _writer).pos;
+    let moofBox = moof(fragmentNumber, tracks);
+    __privateGet(this, _writer).writeBox(moofBox);
+    {
+      let mdatBox = mdat(false);
+      let totalTrackSampleSize = 0;
+      for (let track of tracks) {
+        for (let sample of track.currentChunk.samples) {
+          totalTrackSampleSize += sample.size;
+        }
+      }
+      let mdatSize = __privateGet(this, _writer).measureBox(mdatBox) + totalTrackSampleSize;
+      if (mdatSize >= 2 ** 32) {
+        mdatBox.largeSize = true;
+        mdatSize = __privateGet(this, _writer).measureBox(mdatBox) + totalTrackSampleSize;
+      }
+      mdatBox.size = mdatSize;
+      __privateGet(this, _writer).writeBox(mdatBox);
+    }
+    for (let track of tracks) {
+      track.currentChunk.offset = __privateGet(this, _writer).pos;
+      track.currentChunk.moofOffset = moofOffset;
+      for (let sample of track.currentChunk.samples) {
+        __privateGet(this, _writer).write(sample.data);
+        sample.data = null;
+      }
+    }
+    let endPos = __privateGet(this, _writer).pos;
+    __privateGet(this, _writer).seek(__privateGet(this, _writer).offsets.get(moofBox));
+    let newMoofBox = moof(fragmentNumber, tracks);
+    __privateGet(this, _writer).writeBox(newMoofBox);
+    __privateGet(this, _writer).seek(endPos);
+    for (let track of tracks) {
+      track.finalizedChunks.push(track.currentChunk);
+      __privateGet(this, _finalizedChunks).push(track.currentChunk);
+      track.currentChunk = null;
+    }
+    if (flushStreamingWriter) {
+      __privateMethod(this, _maybeFlushStreamingTargetWriter, maybeFlushStreamingTargetWriter_fn).call(this);
+    }
+  };
+  _maybeFlushStreamingTargetWriter = new WeakSet();
+  maybeFlushStreamingTargetWriter_fn = function() {
+    if (__privateGet(this, _writer) instanceof StreamTargetWriter) {
+      __privateGet(this, _writer).flush();
+    }
+  };
+  _ensureNotFinalized = new WeakSet();
+  ensureNotFinalized_fn = function() {
+    if (__privateGet(this, _finalized)) {
+      throw new Error("Cannot add new video or audio chunks after the file has been finalized.");
+    }
+  };
+  return __toCommonJS(src_exports);
+})();
+if (typeof module === "object" && typeof module.exports === "object") Object.assign(module.exports, Mp4Muxer)
+
+</script>
+<script>/* Modo de gravação do Universo Vivo: roda quadro a quadro (não em tempo real), com câmera automática, e grava MP4 no próprio navegador (WebCodecs).
+   Uso: universo_video.html?render=1&n=22&w=1080&h=1920&fps=30&autostart=1  (opções: mbps, cap=0 sem legendas, fast=0.2 só para teste, seed) */
+(function(){
+if(!Q.get('render'))return;
+const FPS=+Q.get('fps')||30,MBPS=+Q.get('mbps')||24,CAP=Q.get('cap')!=='0',FAST=+Q.get('fast')||1,AUTO_START=Q.get('autostart')==='1';
+const PART=+Q.get('part')||0;                              // segundos por parte (0 = arquivo único)
+const D=s=>Math.max(8,Math.round(s*FPS*FAST));            // segundos -> quadros
+document.getElementById('bar').style.display='none';document.getElementById('help').style.display='none';
+const ui=document.createElement('div');ui.style.cssText='position:fixed;left:0;right:0;top:0;z-index:100;background:#000c;color:#cfe;font:13px ui-monospace,monospace;padding:8px 10px;white-space:pre-wrap';document.body.appendChild(ui);
+const R=window.__render={state:'pronto',frame:0,total:0,error:null,bytes:0,codec:'',phase:''};
+const say=m=>{ui.textContent=m};
+const sm=x=>{x=Math.min(1,Math.max(0,x));return x*x*(3-2*x)};
+const yieldUI=()=>new Promise(r=>{const c=new MessageChannel();c.port1.onmessage=()=>r();c.port2.postMessage(0)});
+// ---------- diretor: máquina de estados que conduz a câmera e a velocidade ----------
+const CAPS={gal:['ESCALA DE GALÁXIAS','duas galáxias se atraem e se fundem'],dive:['MERGULHO','do aglomerado até o gás entre as estrelas'],form:['ESCALA DE ESTRELAS','a nuvem de gás colapsa e nasce uma geração de estrelas'],
+ sn:['SUPERNOVA','a estrela mais massiva explode e devolve o gás'],rec:['SEGUNDA GERAÇÃO','o gás devolvido volta a colapsar em novas estrelas'],sys:['ZOOM ATÉ UM SISTEMA','planetas orbitando uma estrela formada na simulação'],home:['AFASTANDO','de volta à escala de galáxias'],end:['REMANESCENTE','a fusão termina em uma única galáxia']};
+let ph='gal',pf=0,snSeen=false,snT0=0,starTarget=null;const setPh=n=>{ph=n;pf=0;R.phase=n};
+const zm=()=>minZoom();
+let acc=0,rate=4;const lerpLog=(a,b,k)=>a*Math.pow(b/a,k);
+const calmStar=()=>stars.filter(s=>s.on&&s.state==='ms'&&!s.massive).sort((a,b)=>b.target-a.target)[0]||bigStar();
+const heroPick=()=>stars.filter(s=>s.on&&s.state==='ms'&&!s.massive&&Math.abs(s.x-.5)<.3&&Math.abs(s.y-.5)<.3).sort((a,b)=>b.target-a.target)[0]||calmStar();
+const bigStar=()=>stars.filter(s=>s.on&&s.state==='ms').sort((a,b)=>b.target-a.target)[0];
+const nrm=v=>((v%1)+1)%1;
+const lockOn=(s,k)=>{view.cx=nrm(view.cx+wrap(s.x-view.cx)*k);view.cy=nrm(view.cy+wrap(s.y-view.cy)*k)};
+let diveZ0=0,hero=null,snSite={x:.5,y:.5};
+
+// ---------- sistema planetário: tour de câmera (lento, sem translação rápida) ----------
+let sysS=null;window.SYSCTL={on:false};
+const TNAME=['rochoso','gigante gasoso','mundo oceânico','mundo de lava','gigante de gelo'];
+const lerpAng=(a,b,w)=>{let d=b-a;d-=6.2832*Math.floor(d/6.2832+.5);return a+d*w};
+const v3=(a,b,w)=>[a[0]+(b[0]-a[0])*w,a[1]+(b[1]-a[1])*w,a[2]+(b[2]-a[2])*w];
+function initSys(idx,sy){
+  const ps=sy.planets.map((p,i)=>({p,i}));const slow=ps.filter(o=>o.p.P>=10&&o.p.rad>=.17);const pool=slow.length?slow:ps.slice(-2);
+  const score=o=>(o.p.ring?3:0)+o.p.moons.length*1.2+(o.p.type===1?1.5:0)+(o.p.type===2?1.2:0);
+  const picks=[];const add=o=>{if(o&&!picks.includes(o))picks.push(o)};
+  add(pool.slice().sort((a,b)=>score(b)-score(a))[0]);
+  add(pool.filter(o=>o.p.type===2||o.p.type===0).sort((a,b)=>score(b)-score(a))[0]);
+  add(pool.slice().sort((a,b)=>b.p.a-a.p.a)[0]);
+  add(pool.slice().sort((a,b)=>a.p.a-b.p.a)[0]);
+  ps.slice().sort((a,b)=>b.p.rad-a.p.rad).forEach(o=>{if(picks.length<3&&o.p.P>=7)add(o)});ps.slice().sort((a,b)=>b.p.a-a.p.a).forEach(o=>{if(picks.length<3)add(o)});
+  const tour=picks.slice(0,3);const STOP=9;
+  return{idx,tour,STOP,t0:12.5,total:12.5+tour.length*STOP+6,az:.3,foc:[0,0,0],prevFoc:[0,0,0],lastStop:-1,azFree:.3}}
+function sysTour(sy,sec,Ts){const S=sysS;const R0=Math.min(sy.rout*.95,11);
+  let form=sm((sec-1.5)/5.5),grow=.1+.9*sm(sec/8.5);let Rf,k=.03,el=.55+.35*sm(sec/9),az,foc=[0,0,0];let cap=null;
+  const capHead='SISTEMA PLANETÁRIO · estrela '+sy.star.k+(sy.comp?' binária':'');
+  if(S.azCur==null)S.azCur=.3;if(sec<S.t0){S.azCur+=.006;az=S.azCur}
+  Rf=Math.max(1.8,grow*R0);if(sec<8.5){k=.032}
+  if(sec>=7)el=.55+.35*sm(7/9)-.4*sm((sec-7)/5);
+  if(sec>=8.5&&sec<S.t0)Rf=R0;
+  if(sec<S.t0){cap=[capHead,sec<8.5?'o disco de poeira se condensa e abre sulcos ao redor dos planetas':sy.planets.length+' planetas em órbita, cada um no seu ritmo']}
+  else{const i=Math.floor((sec-S.t0)/S.STOP);
+    if(i<S.tour.length){const u=sec-S.t0-i*S.STOP;const o=S.tour[i],p=o.p;
+      if(S.lastStop!==i){S.lastStop=i;S.prevFoc=S.foc.slice();S.azStart=S.azCur}
+      const pos=SYS3.planetPos(p,Ts);const w=sm(u/3.2);foc=v3(S.prevFoc,pos,w);S.foc=foc;
+      const th=Math.atan2(pos[1],pos[0]);const azLock=1.57+.55-th+.3*Math.sin(u*.45);az=lerpAng(S.azStart,azLock,w);S.azCur=az;
+      el=.5+.2*Math.sin(u*.35+i);
+      const mm=p.moons.reduce((m,q)=>Math.max(m,q.r+q.rad),0);const ext=Math.max(1.15,p.rad*4.4,mm*1.25,p.ring?p.ring.ro*p.rad*1.5:0);
+      const dist=Math.hypot(pos[0]-S.prevFoc[0],pos[1]-S.prevFoc[1]);Rf=u<2.4?Math.max(3.5,dist*.55+2):ext;k=.03;
+      const extra=(p.ring?'com anéis':'')+(p.moons.length?(p.ring?' e ':'com ')+p.moons.length+(p.moons.length>1?' luas':' lua'):'');
+      cap=['PLANETA '+(i+1)+' · '+TNAME[p.type],extra||'luz da estrela de um lado, noite do outro']}
+    else{const u=sec-S.t0-S.tour.length*S.STOP;const w=1-sm(u/3);foc=v3([0,0,0],S.foc,w);Rf=R0;k=.035;S.azCur+=.004;az=S.azCur;el=.85;cap=[capHead,'de volta à visão geral do sistema']}}
+  return{form,grow,az,el,foc,R:Rf,k,cap}}
+window.__sysTest=(seed,sec)=>{const sy=SYS3.byKey(seed);if(!sysS||sysS.seed!==seed){sysS=initSys(-1,sy);sysS.seed=seed}const tp=sysTour(sy,sec,sec);return Object.assign({total:sysS.total,tour:sysS.tour.map(o=>o.i)},tp)};
+// ---------- v9: tudo nasce de um sistema planetário (supernova dentro do sistema → galáxia) ----------
+const TOURN=2,STOP7=7,T0S=9,PRE_S=8;                       // abertura 9 s, 2 paradas de 7 s, inchaço 8 s
+const TB=T0S+TOURN*STOP7+PRE_S;                              // instante da explosão (s)
+const RE=t=>Math.min(.3,t<=1300?.095*Math.pow(Math.max(t,1e-4)/700,.6):.095*Math.pow(1300/700,.6)*Math.pow(t/1300,.18));   // raio da ejecta (mundo)
+const tSof=u=>u<=0?0:(u<=8?1.3*Math.pow(u/2,2.4):36.07*Math.exp((u-8)*.4));                              // tempo da supernova (passos) vs segundos
+let heroP=null,SNP9=null,macroT0=-1;
+const calmSN=()=>{const P=makeSN(1337);P.SA=P.SA.map(v=>v*.85);P.shell=.14;P.SK=[P.SK[0],0,9,.1];P.pj=0;P.SJ=[P.SJ[0],0,P.SJ[2],0];P.kick=[0,0];return P};
+function seqAt(sy,sec,Ts,idx){
+  const tp=sysTour(sy,Math.min(sec,TB+60),Ts);const u=sec-TB;const o=Object.assign({},tp);
+  o.pre=0;o.flash=0;o.rem=0;o.snR=0;o.snK=.55;o.snH=1;o.tS=0;
+  if(u<0){const q=(sec-(T0S+TOURN*STOP7)-.8)/(PRE_S-.8);o.pre=sm(q);
+    if(o.pre>0){o.cap=['A ESTRELA CHEGA AO FIM','ela incha, pulsa e fica instável: vai explodir']}}
+  else{const tS=tSof(u);o.tS=tS;o.pre=1-sm(u/.25);o.flash=u<.9?sm(u/.12)*Math.exp(-u/1.1):Math.exp(-u/1.1)*sm(u/.12);o.rem=sm((u-.1)/.6);
+    const Rej=RE(tS);o.snR=Rej/SWL;o.snK=.55+.4*sm((u-4)/8);o.snH=.45+.55*Math.exp(-u/7);
+    o.foc=v3(tp.foc,[0,0,0],sm(u/2));
+    const Rf=Math.max(tp.R,1.9*o.snR);o.R=Rf;o.k=u<8?.05:.07;
+    o.cap=u<8?['SUPERNOVA','a onda de choque atravessa o disco e varre os planetas']:['A CICATRIZ','a estrela virou nebulosa e a câmera se afasta']}
+  o.snP=[1.3+idx*.37,.7+idx*.21,2.1+idx*.13,.4+idx*.29];return o}
+function sysFrame(sec,Ts,first){const t=heroP;const z=zm();fly=null;
+  const idx=stars.indexOf(t);const sy=SYS3.sysFor(idx);
+  if(!sysS||sysS.idx!==idx){sysS=initSys(idx,sy);sysS.tour=sysS.tour.slice(0,TOURN);sysS.STOP=STOP7;sysS.t0=T0S}
+  const u=sec-TB;
+  const ctl=window.SYSCTL;ctl.on=true;ctl.star=idx;ctl.T=Ts;ctl.massive=true;
+  const tp=seqAt(sy,sec,Ts,idx);
+  ctl.hot0=SNP9.pal[0].map(v=>v*1.1+.12);ctl.hot1=SNP9.pal[0].map((v,i)=>v*.5+SNP9.pal[2][i]*.3+.35);
+  Object.assign(ctl,{form:tp.form,grow:tp.grow,az:tp.az,el:tp.el,foc:tp.foc,pre:tp.pre,flash:tp.flash,rem:tp.rem,snR:tp.snR,snK:tp.snK,snH:tp.snH,snP:tp.snP});
+  if(tp.cap)CAPS.sys=tp.cap;
+  if(u>=0){t.state='ns';t.cap=0;t.remAt=step;const amp=Math.max(.5,Math.pow(Math.max(0,1-tp.tS/1500),.8))*1.5*sm((u-2)/5);
+    window.SNFX={on:true,x:t.x,y:t.y,R:RE(tp.tS),age:tp.tS,amp:amp,P:SNP9,mk:1}}
+  rate=u<8?0:1.5;
+  const zr=view.zoom/z;
+  const pc=u<8?0:sm(Math.log(5/Math.max(zr,.0001))/Math.log(5/.9));
+  if(scale==='micro'){
+    view.cx=nrm(t.x+wrap(.5-t.x)*pc);view.cy=nrm(t.y+wrap(.5-t.y)*pc);
+    let zt=SYS3.sysZoomFor(tp.R);
+    if(u>=8){const uA=17.3;const e=sm((u-uA)/9);zt=Math.exp(Math.log(zt)*(1-e)+Math.log(z*.42)*e)}
+    view.zoom=first?zt:lerpLog(view.zoom,zt,tp.k)}
+  else{ph='macro';R.phase='macro';pf=0;macroT0=u}
+  return tp}
+window.__sysFrame=sysFrame;window.__setHero=s=>{heroP=s;s.massive=true;s.pin=true;SNP9=calmSN();sysS=null};window.__RE=RE;window.__TB=TB;
+function macroFrame(sec){const z=zm();rate=3;fly=null;viewM.cx=.5;viewM.cy=.5;{const d=Math.log(z*1.25/viewM.zoom);viewM.zoom*=Math.exp(Math.max(-.0065,Math.min(.0065,d*.03)))}
+  const tS=tSof(Math.min(macroT0+sec,80));window.SNFX={on:true,x:heroP.x,y:heroP.y,R:RE(tS),age:Math.min(tS,1300),amp:.9,P:SNP9,mk:1,ms:1+.7*sm(sec/4)};CAPS.macro=['UMA GALÁXIA','um ponto de luz no meio dela é o sistema que explodiu']}
+window.__macroFrame=macroFrame;
+function director(){
+  pf++;const z=zm(),asp=VW/VH;window.NOSN=true;window.NOSNP=true;
+  if(scale==='micro'){view.cx=nrm(view.cx);view.cy=nrm(view.cy)}
+  if(ph==='gal'){setPh('warm');scale='micro';view.cx=.5;view.cy=.5;view.zoom=z*1.3;fly=null;viewM.cx=.5;viewM.cy=.5;viewM.zoom=z}
+  else if(ph==='warm'){rate=6;fly=null;scale==='micro'||(scale='micro');view.cx=.5;view.cy=.5;view.zoom=z*1.3;
+    for(let k=0;k<10&&stepG<2600;k++)simStepG();
+    const ms=stars.filter(s=>s.on&&s.state==='ms');
+    if((ms.length>=7&&step>=1700&&stepG>=2600)||pf>D(160)){
+      const c=ms.slice().sort((a,b)=>(Math.hypot(wrap(a.x-.5),wrap(a.y-.5))-.04*Math.log(a.target))-(Math.hypot(wrap(b.x-.5),wrap(b.y-.5))-.04*Math.log(b.target)))[0]||bigStar();
+      heroP=c;c.massive=true;c.pin=true;c.life=1e9;stars.forEach(q=>q.life=1e9);SNP9=calmSN();
+      setPh('sys');sysS=null;window.SNFX={on:false};rate=0;sysFrame(0,0,true)}}
+  else if(ph==='sys'){if(pf===1)window.__first=1;sysFrame(pf/(FPS*FAST),pf/FPS,pf===1)}
+  else if(ph==='macro'){macroFrame(pf/(FPS*FAST));if(pf>=D(11))setPh('end')}
+  else if(ph==='end'){rate=3;if(pf>=D(2))return true}
+  if(pf%30===0){(window.__rlog=window.__rlog||[]).push({ph,pf,step,stepG,scale,zoom:+(V().zoom/z).toFixed(2),cx:+V().cx.toFixed(3),cy:+V().cy.toFixed(3),ns:stars.filter(q=>q.on&&q.state==='ms').length,rate:+rate.toFixed(2)})}
+  acc+=rate;SPF=Math.floor(acc);acc-=SPF;
+  return false}
+// ---------- legendas ----------
+const c2=document.createElement('canvas');c2.width=VW;c2.height=VH;const g2=c2.getContext('2d');
+function legenda(f){if(!CAP)return;const c=CAPS[ph];if(!c)return;const u=VH/1920*1.0;const a=Math.min(1,pf/20)*(1);
+  g2.save();g2.globalAlpha=.9*a;g2.textBaseline='alphabetic';g2.shadowColor='#000';g2.shadowBlur=10*u;
+  const x=48*u*(VW/1080>0?1:1),y=VH-150*u;g2.fillStyle='#e8f0ff';g2.font=`600 ${Math.round(40*u)}px system-ui,Segoe UI,sans-serif`;g2.fillText(c[0],x,y);
+  g2.fillStyle='#aebdd8';g2.font=`${Math.round(30*u)}px system-ui,Segoe UI,sans-serif`;g2.fillText(c[1],x,y+46*u);
+  g2.globalAlpha=.8*a;g2.fillStyle='#cfe0ff';g2.font=`${Math.round(30*u)}px ui-monospace,Consolas,monospace`;g2.textAlign='right';g2.fillText(ph==='sys'?'tempo ×1':'tempo ×'+(rate>=1?Math.round(rate):rate.toFixed(2)),VW-48*u,y);g2.restore()}
+// ---------- codificação ----------
+async function pickCodec(){
+  const px=VW*VH;const avc=px>2300000?'avc1.640034':'avc1.64002A';
+  const list=[{codec:avc,mux:'avc'},{codec:'avc1.4D402A',mux:'avc'},{codec:'vp09.00.40.08',mux:'vp9'},{codec:'av01.0.08M.08',mux:'av1'}];
+  for(const c of list){try{let s=await VideoEncoder.isConfigSupported({codec:c.codec,width:VW,height:VH,bitrate:MBPS*1e6,framerate:FPS,bitrateMode:'constant',latencyMode:'quality'});if(s.supported)return c}catch(e){}}
+  throw new Error('Este navegador não consegue codificar vídeo (WebCodecs). Use o Chrome.')}
+async function run(){
+  try{
+    if(typeof VideoEncoder==='undefined')throw new Error('Sem WebCodecs: abra no Google Chrome atualizado.');
+    if(VW%2||VH%2)throw new Error('w e h precisam ser pares');
+    const cd=await pickCodec();R.codec=cd.codec;
+    const newMux=()=>new Mp4Muxer.Muxer({target:new Mp4Muxer.ArrayBufferTarget(),video:{codec:cd.mux,width:VW,height:VH},fastStart:'in-memory',firstTimestampBehavior:'offset'});let muxer=newMux(),partIdx=0,totBytes=0;const partFrames=PART?Math.round(PART*FPS):0;
+    const saveBuf=(buf,name)=>{const url=URL.createObjectURL(new Blob([buf],{type:'video/mp4'}));const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(url);a.remove()},20000)};
+    let encErr=null;let lastMeta=null,needMeta=false;const enc=new VideoEncoder({output:(ch,meta)=>{if(meta&&meta.decoderConfig)lastMeta=meta;if(needMeta){needMeta=false;muxer.addVideoChunk(ch,lastMeta)}else muxer.addVideoChunk(ch,meta)},error:e=>{encErr=e}});
+    enc.configure({codec:cd.codec,width:VW,height:VH,bitrate:MBPS*1e6,framerate:FPS,bitrateMode:'constant',latencyMode:'quality'});
+    R.state='gravando';const t0=performance.now();let f=0,done=false;const MAXF=D(400);
+    while(!done&&f<MAXF){
+      if(encErr)throw encErr;
+      if(partFrames&&f>0&&f%partFrames===0){await enc.flush();muxer.finalize();const b=muxer.target.buffer;totBytes+=b.byteLength;saveBuf(b,`parte_${String(partIdx).padStart(2,'0')}.mp4`);partIdx++;muxer=newMux();needMeta=true;await yieldUI();await new Promise(r=>setTimeout(r,800))}
+      done=director();frame();gl.finish();if(ph==='warm'){if(pf%6===0){say('aquecendo a simulação… quadro '+pf+' estrelas '+stars.filter(q=>q.on).length+' passos '+step+'/'+stepG);await yieldUI()}continue}if(Q.get('shots')&&(ph==='sys'||ph==='macro')&&pf%(+Q.get('shots'))===0)(window.__shots=window.__shots||[]).push(ph+' '+pf+' '+cv.toDataURL('image/jpeg',.85));
+      const src=CAP?(g2.clearRect(0,0,VW,VH),g2.drawImage(cv,0,0),legenda(f),c2):cv;
+      if(CAP){/* já desenhado */}
+      const vf=new VideoFrame(src,{timestamp:Math.round(f*1e6/FPS),duration:Math.round(1e6/FPS)});
+      enc.encode(vf,{keyFrame:f%FPS===0||(partFrames&&f%partFrames===0)});vf.close();f++;R.frame=f;
+      while(enc.encodeQueueSize>6){await yieldUI();if(encErr)throw encErr}
+      if(f%4===0){const el=(performance.now()-t0)/1000;say(`GRAVANDO  quadro ${f}  (${(f/FPS).toFixed(1)} s de vídeo)  fase=${ph}  escala=${scale}  estrelas=${stars.filter(s=>s.on).length}  supernovas=${nSN}\n${el.toFixed(0)} s decorridos · ${(f/el).toFixed(2)} quadros/s · codec ${cd.codec} · ${VW}×${VH} · ${N.toLocaleString()} partículas\nmantenha esta janela visível (não minimize)`);await yieldUI()}
+    }
+    await enc.flush();enc.close();muxer.finalize();
+    if(partFrames){const b=muxer.target.buffer;totBytes+=b.byteLength;R.bytes=totBytes;R.total=f;saveBuf(b,`parte_${String(partIdx).padStart(2,'0')}.mp4`);partIdx++;ui.textContent=`PRONTO: ${f} quadros (${(f/FPS).toFixed(1)} s) em ${partIdx} partes · ${(totBytes/1e6).toFixed(0)} MB · ${cd.codec}`;document.body.appendChild(Object.assign(document.createElement('div'),{id:'__done'}));R.state='pronto-baixar';R.file=partIdx+' partes';R.parts=partIdx;return}
+    const buf=muxer.target.buffer;R.bytes=buf.byteLength;R.total=f;
+    const blob=new Blob([buf],{type:'video/mp4'});const url=URL.createObjectURL(blob);
+    const name=`universo_${VW}x${VH}_${FPS}fps_n${LOGN}.mp4`;const a=document.createElement('a');a.href=url;a.download=name;a.textContent='baixar '+name;a.style.cssText='color:#8cf;font-size:16px';
+    ui.textContent=`PRONTO: ${f} quadros (${(f/FPS).toFixed(1)} s) · ${(buf.byteLength/1e6).toFixed(0)} MB · ${cd.codec}\n`;ui.appendChild(a);document.body.appendChild(Object.assign(document.createElement('div'),{id:'__done'}));
+    R.state='pronto-baixar';R.file=name;a.click();
+  }catch(e){R.state='erro';R.error=String(e&&e.message||e);say('ERRO: '+R.error);window.__show&&window.__show('ERRO na gravação: '+R.error)}
+}
+const b=document.createElement('button');b.textContent='iniciar gravação';b.style.cssText='margin-left:10px';b.onclick=()=>{b.remove();run()};ui.textContent='Modo de gravação: '+VW+'×'+VH+' · '+FPS+' fps · '+N.toLocaleString()+' partículas. ';ui.appendChild(b);
+if(AUTO_START){b.remove();setTimeout(run,300)}
+})();
+
+</script>
+</body></html>
+
+</body></html>

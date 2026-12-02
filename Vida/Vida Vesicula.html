@@ -1,0 +1,387 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1"><style>:root{color-scheme:light}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>Vida Vesícula</title>
+<!-- Laboratório: vesículas por surfactante orientado. Regras de força e reações portadas de
+ T. Cabaret, "Emergence of autopoietic vesicles able to grow, repair and reproduce in a minimalist particle system" (arXiv 2311.10761),
+ código github.com/ThomasCabaret/SimulationSkeleton (ramo arxiv), licença MIT, Copyright (c) 2018 HackerPoet. -->
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#000;--fg:#cfe;color-scheme:dark}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:12px ui-monospace,Menlo,monospace;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#hud{position:fixed;left:max(10px,env(safe-area-inset-left,0px));top:calc(8px + env(safe-area-inset-top,0px));background:#000a;padding:6px 8px;border-radius:6px;white-space:pre;pointer-events:none}
+#err{position:fixed;inset:auto 10px 10px 10px;color:#f88;white-space:pre-wrap}
+body.hide #hud,body.hide #nw,body.hide #pan{display:none}
+#pan{position:fixed;right:max(10px,env(safe-area-inset-right,0px));top:calc(48px + env(safe-area-inset-top,0px));background:#000b;padding:8px 10px;border-radius:8px;width:240px}#pan label{display:block;margin:5px 0 0}#pan input{width:100%}#pan b{cursor:pointer}
+#nw{position:fixed;right:max(10px,env(safe-area-inset-right,0px));top:calc(8px + env(safe-area-inset-top,0px));background:#123a;color:var(--fg);border:1px solid #4a8;border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer}
+</style>
+<canvas id="cv"></canvas><button id="nw">mundo novo</button><div id="hud"></div><div id="err"></div><div id="pan"></div>
+<script>
+const Q=new URLSearchParams(location.search),q=(k,d)=>Q.has(k)?+Q.get(k):d;
+const err=m=>{document.getElementById('err').textContent+=m+'\n'};
+(async()=>{
+if(!navigator.gpu){err('Este navegador não tem WebGPU. Use o Chrome atualizado no computador.');return}
+const ad=await navigator.gpu.requestAdapter({powerPreference:'high-performance'});if(!ad){err('Sem adaptador WebGPU');return}
+const dev=await ad.requestDevice({requiredLimits:{maxStorageBufferBindingSize:ad.limits.maxStorageBufferBindingSize,maxBufferSize:ad.limits.maxBufferSize,maxStorageBuffersPerShaderStage:ad.limits.maxStorageBuffersPerShaderStage}});
+dev.lost.then(i=>err('GPU perdida: '+i.message));dev.addEventListener('uncapturederror',e=>err('GPU: '+e.error.message));
+const LOGN=q('n',19),N=1<<LOGN,DENS=1.15,RI=4,L=Math.sqrt(N/DENS),GD=Math.floor(L/RI),NCELL=GD*GD,CS=L/GD;
+const FS=2,FG=Math.floor(L/FS),NC=q('nc',Math.max(1024,N>>6));
+let seed=q('seed',7);const rng=()=>{seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+// parâmetros (todos ajustáveis por ?nome=valor)
+const P={};for(const [k,v] of Object.entries({beta:.3,fric:.85,force:.08,pGas:.8,pJoin:.02,pFeed:.0006,pBurn:.0003,pBirth:.0001,bth:26,kM:1,kC:.35,kS:.6,mGap:.7,
+ flow:.06,flowS:.012,decay:.985,expo:1.3,psz:.7,fog:.5,glue:.12,life:30000,split:150,ves:1,vsc:.15,vdt:.1,vR:13,vdiv:.377,vfS:3.21,vtS:.51,vpw:3.18,vfV:1.058,vtV:1.461,vopp:1.426,vtemp:.2,vvisc:.998,vtvisc:.977,vpR1:.002,vpR2:.5,vkS:.0005,vkA:.001,vkI:.006,vall:3,vrr:6.5,vglow:.985,vflow:.3,nSeed:0,vgas:.92,pre:0}))P[k]=q(k,v);
+const SB=GPUBufferUsage.STORAGE,CD=GPUBufferUsage.COPY_DST,CSRC=GPUBufferUsage.COPY_SRC;
+const mk=(size,u=SB|CD|CSRC)=>dev.createBuffer({size,usage:u});
+// partículas: A=(pos,vel) B=(tipo,entidade,tim,_) ; tipos: 0 gás, 1+2s miolo, 2+2s membrana (s=0..2)
+const bA=mk(N*16),bS2=mk(N*32),bB=mk(N*16),bCellOf=mk(N*4),bCnt=mk(NCELL*4),bOff=mk((NCELL+1)*4),bCur=mk(NCELL*4);
+// células: 16 floats; vivo (atômico); acumuladores (5 i32); nascimento (8 floats + bandeira)
+const bC=mk(NC*64),bAl=mk(NC*8),bAt=mk(NC*20+FG*FG*16),bSp=mk(NC*32),bF=mk(FG*FG*16),bF2=mk(FG*FG*16),bStat=mk(64),bClaim=mk(N*4);const DEP0=NC*5;
+const bU=dev.createBuffer({size:256,usage:GPUBufferUsage.UNIFORM|CD});
+// ---- mundo sorteado: espécies, cores, regras ----
+const bW=dev.createBuffer({size:16*16*2+16,usage:GPUBufferUsage.UNIFORM|CD});let WORLD={};
+const FT=dev.createTexture({size:[FG,FG],format:'rgba32float',usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING});
+const WT=dev.createTexture({size:[FG,FG],format:'r8unorm',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});let WALL=new Uint8Array(FG*FG);
+const hsl=(h,s,l)=>{const f=n=>{const k=(n+h*12)%12,a=s*Math.min(l,1-l);return l-a*Math.max(-1,Math.min(k-3,9-k,1))};return[f(0),f(8),f(4)]};
+function genWorld(sd){seed=Math.imul(sd^0x9e3779b9,0x85ebca6b)^(sd>>>7);rng();rng();rng();const R=(a,b)=>a+(b-a)*rng(),pick=a=>a[Math.floor(rng()*a.length)];
+ const K=pick([2,3,3,4,4,5,5,6,7,8]);const W=new Float32Array(16*4*2+4);const h0=rng();const sat=R(.45,.95);const sp=[];
+ for(let s=0;s<K;s++){const r0=rng();const mode=s===0?1:r0<.45?1:r0<.62?3:r0<.78?2:0;const cell=mode===1;const h=(h0+s/K+R(-.06,.06)+1)%1;const c=hsl(h,R(sat*.7,sat),R(.5,.68));
+  const mot=rng()<.35?0:R(.004,.035),glue=rng()<.45?R(.05,.25):0,split=R(60,300),feed=R(.3,2.2);
+  sp.push({cell,mot,glue,split,c});W.set([...c,mot],s*8);W.set([glue,split,mode,feed],s*8+4);sp[s].mode=mode}
+ const self=R(.1,.9);for(let a=0;a<K;a++)for(let b=0;b<K;b++){let v=R(-1,1);if(a===b)v=Math.max(v,self*R(.3,1.2));W[64+a*K+b]=v}
+ W[128]=K;W[129]=R(-.3,.4);dev.queue.writeBuffer(bW,0,W);
+ const o={pGas:R(.45,.85),flow:rng()<.3?0:R(.02,.14),flowS:R(.006,.03),beta:R(.22,.4),fric:R(.8,.9),decay:R(.97,.995)};for(const k in o)if(!Q.has(k))P[k]=o[k];
+ if(P.ves){P.pGas=Q.has('pGas')?P.pGas:P.vgas;if(!Q.has('pBirth'))P.pBirth=0;}
+ WORLD={seed:sd,K,sp,cells:sp.filter(x=>x.cell).length,movers:sp.filter(x=>x.mot>0).length,film:sp.filter(x=>x.mode===3).length,hifa:sp.filter(x=>x.mode===2).length};
+ // paredes / rochas
+ WALL=new Uint8Array(FG*FG);const wm=pick(['nenhuma','nenhuma','rochas','rochas','rochas','pilares','cavernas']);WORLD.walls=wm;
+ const disk=(cx,cy,r)=>{const R2=r*r;for(let y=Math.floor(cy-r);y<=cy+r;y++)for(let x=Math.floor(cx-r);x<=cx+r;x++){if((x-cx)**2+(y-cy)**2<=R2)WALL[((y%FG)+FG)%FG*FG+((x%FG)+FG)%FG]=255}};
+ if(wm==='rochas'){const n=Math.floor(R(5,22));for(let k=0;k<n;k++){const cx=rng()*FG,cy=rng()*FG,r=R(2,FG*.07);disk(cx,cy,r);for(let j=0;j<3;j++)disk(cx+R(-r,r),cy+R(-r,r),r*R(.4,.8))}}
+ else if(wm==='pilares'){const g=Math.floor(R(3,7)),r=FG/g*R(.08,.2);for(let a=0;a<g;a++)for(let b=0;b<g;b++)disk((a+.5)*FG/g,(b+.5)*FG/g,r)}
+ else if(wm==='cavernas'){const k1=R(2,5),k2=R(2,5),ph=R(0,6),th=R(.55,.9);for(let y=0;y<FG;y++)for(let x=0;x<FG;x++){const u2=x/FG*6.2832,v2=y/FG*6.2832;
+  const v=Math.sin(u2*k1+ph)*Math.cos(v2*k2)+.6*Math.sin(u2*Math.round(k2)+v2*Math.round(k1)+ph*2)+.4*Math.cos(v2*3-u2*2);if(v>th*1.4)WALL[y*FG+x]=255}}
+ dev.queue.writeTexture({texture:WT},WALL,{bytesPerRow:FG},[FG,FG]);
+ const inWall=(x,y)=>WALL[Math.min(FG-1,Math.floor(y/FS))*FG+Math.min(FG-1,Math.floor(x/FS))]>0;
+ const foodM=pick(['uniforme','manchas','faixas']),spM=pick(['misturadas','regiões','sementes']);WORLD.food=foodM;WORLD.layout=spM;
+ const nP=foodM==='manchas'?Math.floor(R(4,14)):0,pat=[...Array(nP)].map(()=>[rng()*L,rng()*L,R(.06,.18)*L]);const reg=[...Array(K)].map(()=>[rng()*L,rng()*L]);
+ const near=(x,y,c)=>{let dx=Math.abs(x-c[0]),dy=Math.abs(y-c[1]);dx=Math.min(dx,L-dx);dy=Math.min(dy,L-dy);return Math.hypot(dx,dy)};
+ const a=new Float32Array(N*4),b=new Float32Array(N*4);for(let i=0;i<N;i++){let x=rng()*L,y=rng()*L;for(let k=0;k<6&&inWall(x,y);k++){x=rng()*L;y=rng()*L}const g=rng()<P.pGas;let t=0;
+  if(g){if(foodM==='manchas'&&rng()<.75){const c=pick(pat);const r=c[2]*Math.sqrt(rng()),an=rng()*6.283;x=(c[0]+Math.cos(an)*r+L)%L;y=(c[1]+Math.sin(an)*r+L)%L}
+   else if(foodM==='faixas'&&rng()<.7){y=(Math.floor(rng()*4)*L/4+R(0,L/10))%L}}
+  else{let s=Math.floor(rng()*K);if(spM==='regiões'){let bd=1e9;for(let k=0;k<K;k++){const d=near(x,y,reg[k])*(1+.35*rng());if(d<bd){bd=d;s=k}}}
+   else if(spM==='sementes'&&rng()<.8){const c=reg[s],r=L*.08*Math.sqrt(rng()),an=rng()*6.283;x=(c[0]+Math.cos(an)*r+L)%L;y=(c[1]+Math.sin(an)*r+L)%L}t=1+2*s}
+  a[i*4]=x;a[i*4+1]=y;b[i*4]=t;b[i*4+1]=-1}
+ if(P.ves){let placed=0;const ns=P.nSeed||Math.max(4,N>>11);WORLD.seeds=ns;for(let s=0;s<ns;s++){let cx=rng()*L,cy=rng()*L;for(let k=0;k<20&&inWall(cx,cy);k++){cx=rng()*L;cy=rng()*L}
+   for(let k=0,m=0;k<4000&&m<16;k++){const i=Math.floor(rng()*N);if(b[i*4]!==0)continue;const an=rng()*6.283,r=1.2*Math.sqrt(rng());a[i*4]=(cx+Math.cos(an)*r+L)%L;a[i*4+1]=(cy+Math.sin(an)*r+L)%L;a[i*4+2]=0;a[i*4+3]=0;b[i*4]=40;b[i*4+1]=-1;b[i*4+2]=0;b[i*4+3]=0;m++;placed++}}
+  const free=[];for(let k=0;k<N*4&&free.length<(P.pre|0)*60;k++){const i=Math.floor(rng()*N);if(b[i*4]===0&&!free.includes(i))free.push(i)}let fi=0;
+  for(let s=0;s<(P.pre|0);s++){const cx=rng()*L,cy=rng()*L,R0=22*P.vsc;for(let k=0;k<30;k++){const i=free[fi++];if(i==null)break;const an=k/30*6.2832;a.set([(cx+Math.cos(an)*R0+L)%L,(cy+Math.sin(an)*R0+L)%L,0,0],i*4);b.set([42,-1,0,an+Math.PI],i*4)}
+   for(let k=0;k<8;k++){const i=free[fi++];if(i==null)break;const an=rng()*6.283,r=R0*.5*Math.sqrt(rng());a.set([(cx+Math.cos(an)*r+L)%L,(cy+Math.sin(an)*r+L)%L,0,0],i*4);b.set([40,-1,0,0],i*4)}}}
+ dev.queue.writeBuffer(bA,0,a);dev.queue.writeBuffer(bB,0,b);
+ const enc=dev.createCommandEncoder();for(const x of[bC,bAl,bAt,bSp,bF,bF2])enc.clearBuffer(x);dev.queue.submit([enc.finish()])}
+genWorld(q('seed',Math.floor(Math.random()*1e6)));
+const U=new ArrayBuffer(256),Uf=new Float32Array(U),Uu=new Uint32Array(U);let step=0;
+const UK=['beta','fric','force','pJoin','pFeed','pBurn','pBirth','bth','kM','kC','kS','mGap','flow','flowS','decay','glue','life','split','expo','psz','fog','vsc','vdt','vR','vdiv','vfS','vtS','vpw','vfV','vtV','vopp','vtemp','vvisc','vtvisc','vpR1','vpR2','vkS','vkA','vkI','vall','vrr','vglow','vflow'];
+function upU(){Uu[0]=N;Uu[1]=GD;Uu[2]=NCELL;Uu[3]=FG;Uu[4]=NC;Uu[5]=step;Uf[6]=L;Uf[7]=CS;Uf[8]=RI;Uf[9]=FS;Uf[10]=view.cx;Uf[11]=view.cy;Uf[12]=view.zoom;Uf[13]=innerHeight/innerWidth;Uf[14]=cv.width;Uf[15]=cv.height;
+ UK.forEach((k,i)=>Uf[16+i]=P[k]);dev.queue.writeBuffer(bU,0,U)}
+const HDR=`struct U{n:u32,gd:u32,ncell:u32,fg:u32,nc:u32,step:u32,L:f32,cs:f32,ri:f32,fs:f32,cx:f32,cy:f32,zoom:f32,asp:f32,W:f32,H:f32,
+ beta:f32,fric:f32,force:f32,pJoin:f32,pFeed:f32,pBurn:f32,pBirth:f32,bth:f32,kM:f32,kC:f32,kS:f32,mGap:f32,flow:f32,flowS:f32,decay:f32,glue:f32,life:f32,split:f32,expo:f32,psz:f32,fog:f32,
+ vsc:f32,vdt:f32,vR:f32,vdiv:f32,vfS:f32,vtS:f32,vpw:f32,vfV:f32,vtV:f32,vopp:f32,vtemp:f32,vvisc:f32,vtvisc:f32,vpR1:f32,vpR2:f32,vkS:f32,vkA:f32,vkI:f32,vall:f32,vrr:f32,vglow:f32,vflow:f32};
+@group(0)@binding(0)var<uniform>u:U;struct Wd{sp:array<vec4f,16>,mm:array<vec4f,16>,info:vec4f};@group(0)@binding(12)var<uniform>W:Wd;
+fn spc(s:i32)->vec4f{return W.sp[s*2];}fn spd(s:i32)->vec4f{return W.sp[s*2+1];}fn mm(a:i32,b:i32)->f32{let k=a*i32(W.info.x)+b;return W.mm[k/4][k%4];}
+struct Cell{x:f32,y:f32,R:f32,sp:f32,dir:f32,mot:f32,conv:f32,age:f32,n:f32,nm:f32,splitTo:f32,sdx:f32,sdy:f32,splitN:f32,gen:f32,life:f32};
+fn cellOf(p:vec2f)->u32{let c=vec2u(clamp(vec2i(floor(p/u.cs)),vec2i(0),vec2i(i32(u.gd)-1)));return c.x+c.y*u.gd;}
+fn hsh(a:u32)->u32{var x=a*747796405u+2891336453u;x=((x>>((x>>28u)+4u))^x)*277803737u;return (x>>22u)^x;}
+fn rnd(i:u32,s:u32)->f32{return f32(hsh(i*7919u+hsh(u.step*131u+s)))/4294967296.;}
+fn wrapd(d:vec2f)->vec2f{return d-u.L*round(d/u.L);}
+fn fidx(p:vec2f)->u32{let c=vec2u(clamp(vec2i(floor(p/u.fs)),vec2i(0),vec2i(i32(u.fg)-1)));return c.x+c.y*u.fg;}
+fn flowAt(p:vec2f)->vec2f{let t=f32(u.step)*.0004;let q=p*u.flowS*6.2831/max(u.L*u.flowS,1.)*floor(max(u.L*u.flowS,1.));
+ let a=sin(q.x+t*1.3)*cos(q.y*.8-t)+.6*sin(q.y*1.7+q.x*.6+t*.7);let b=cos(q.y+t)*sin(q.x*.9+t*1.1)+.6*cos(q.x*1.5-q.y*.5-t*.6);
+ return vec2f(a,b)*u.flow;}`;
+const mod=c=>{const m=dev.createShaderModule({code:HDR+c});m.getCompilationInfo().then(i=>i.messages.forEach(x=>x.type==='error'&&err('WGSL '+x.lineNum+': '+x.message)));return m};
+const cp=code=>dev.createComputePipeline({layout:'auto',compute:{module:mod(code),entryPoint:'main'}});
+const pCount=cp(`@group(0)@binding(1)var<storage,read>A:array<vec4f>;@group(0)@binding(2)var<storage,read_write>cnt:array<atomic<u32>>;@group(0)@binding(3)var<storage,read_write>cell:array<u32>;
+@compute @workgroup_size(256)fn main(@builtin(global_invocation_id)g:vec3u){let i=g.x;if(i>=u.n){return;}let c=cellOf(A[i].xy);cell[i]=c;atomicAdd(&cnt[c],1u);}`);
+const pScan=cp(`@group(0)@binding(1)var<storage,read_write>cnt:array<u32>;@group(0)@binding(2)var<storage,read_write>off:array<u32>;var<workgroup>s:array<u32,256>;
+@compute @workgroup_size(256)fn main(@builtin(local_invocation_id)l:vec3u){let per=(u.ncell+255u)/256u;let a=l.x*per;let b=min(a+per,u.ncell);var t=0u;for(var c=a;c<b;c++){t+=cnt[c];}s[l.x]=t;workgroupBarrier();
+ for(var o=1u;o<256u;o*=2u){var v=0u;if(l.x>=o){v=s[l.x-o];}workgroupBarrier();s[l.x]+=v;workgroupBarrier();}
+ var run=s[l.x]-t;for(var c=a;c<b;c++){off[c]=run;run+=cnt[c];cnt[c]=0u;}if(l.x==255u){off[u.ncell]=s[255];}}`);
+const pScat=cp(`@group(0)@binding(1)var<storage,read>A:array<vec4f>;@group(0)@binding(2)var<storage,read>B:array<vec4f>;@group(0)@binding(3)var<storage,read>cell:array<u32>;@group(0)@binding(4)var<storage,read>off:array<u32>;
+@group(0)@binding(5)var<storage,read_write>cur:array<atomic<u32>>;@group(0)@binding(6)var<storage,read_write>S2:array<vec4f>;
+@compute @workgroup_size(256)fn main(@builtin(global_invocation_id)g:vec3u){let i=g.x;if(i>=u.n){return;}let c=cell[i];let d=off[c]+atomicAdd(&cur[c],1u);S2[d*2u]=A[i];S2[d*2u+1u]=B[i];}`);
+// ---- vesículas: reivindicação de pares (intermediário + precursor -> catalisador + membrana) ----
+const pClaim=cp(`@group(0)@binding(1)var<storage,read>S2:array<vec4f>;@group(0)@binding(3)var<storage,read>off:array<u32>;@group(0)@binding(15)var<storage,read_write>claim:array<atomic<u32>>;
+const TCAT=40;const TINT=41;const TSUR=42;
+fn wrapA(a:f32)->f32{return a-6.2831853*floor((a+3.14159265)/6.2831853);}
+fn nearGas(i:u32,p:vec2f)->i32{let gc=vec2i(floor(p/u.cs));let gd=i32(u.gd);let rr=u.vrr*u.vsc;var bd=rr*rr;var bj=-1;
+ for(var oy=-1;oy<=1;oy++){for(var ox=-1;ox<=1;ox++){let cc=(gc+vec2i(ox,oy)+gd)%gd;let ci=u32(cc.x)+u32(cc.y)*u.gd;
+  for(var j=off[ci];j<off[ci+1u];j++){if(j==i){continue;}if(i32(S2[j*2u+1u].x)!=0){continue;}let d=wrapd(S2[j*2u].xy-p);let r2=dot(d,d);if(r2<bd){bd=r2;bj=i32(j);}}}}
+ return bj;}
+
+@compute @workgroup_size(128)fn main(@builtin(global_invocation_id)g:vec3u){let i=g.x;if(i>=u.n){return;}if(i32(S2[i*2u+1u].x)!=TINT){return;}
+ if(rnd(i,30u)>=u.vpR2){return;}let j=nearGas(i,S2[i*2u].xy);if(j>=0){atomicMax(&claim[u32(j)],i+1u);}}`);
+// ---- passo das partículas ----
+const pForce=cp(`@group(0)@binding(1)var<storage,read>S2:array<vec4f>;@group(0)@binding(3)var<storage,read>off:array<u32>;
+@group(0)@binding(4)var<storage,read>C:array<Cell>;@group(0)@binding(5)var<storage,read_write>alive:array<atomic<u32>>;@group(0)@binding(6)var<storage,read_write>acc:array<atomic<i32>>;
+@group(0)@binding(7)var<storage,read_write>A:array<vec4f>;@group(0)@binding(8)var<storage,read_write>B:array<vec4f>;
+@group(0)@binding(10)var<storage,read_write>spw:array<vec4f>;@group(0)@binding(13)var FT:texture_2d<f32>;@group(0)@binding(14)var WT:texture_2d<f32>;
+@group(0)@binding(15)var<storage,read_write>claim:array<atomic<u32>>;@group(0)@binding(16)var<storage,read_write>vstb:array<atomic<u32>>;
+const TCAT=40;const TINT=41;const TSUR=42;
+fn wrapA(a:f32)->f32{return a-6.2831853*floor((a+3.14159265)/6.2831853);}
+fn nearGas(i:u32,p:vec2f)->i32{let gc=vec2i(floor(p/u.cs));let gd=i32(u.gd);let rr=u.vrr*u.vsc;var bd=rr*rr;var bj=-1;
+ for(var oy=-1;oy<=1;oy++){for(var ox=-1;ox<=1;ox++){let cc=(gc+vec2i(ox,oy)+gd)%gd;let ci=u32(cc.x)+u32(cc.y)*u.gd;
+  for(var j=off[ci];j<off[ci+1u];j++){if(j==i){continue;}if(i32(S2[j*2u+1u].x)!=0){continue;}let d=wrapd(S2[j*2u].xy-p);let r2=dot(d,d);if(r2<bd){bd=r2;bj=i32(j);}}}}
+ return bj;}
+
+fn polar(o1:f32,o2:f32,w1:f32,w2:f32,v1:vec2f,v2:vec2f,r:vec2f,rn:f32)->vec3f{
+ let teta=wrapA(o2-o1);let phi=wrapA(atan2(r.y,r.x)-o1);let aphi=wrapA(atan2(-r.y,-r.x)-o2);
+ let opp=max(abs(phi),abs(aphi));let sp=.1;var an=1.;
+ if(opp<u.vopp-sp){an=-1.;}else if(opp<u.vopp+sp){an=(opp-(u.vopp-sp))/(2.*sp)*2.-1.;}
+ let rf=sin(2.*phi-teta+3.14159265);let df=1./pow(rn,u.vpw);let c=cos(rf);let s=sin(rf);
+ let k=(10.*rf*rf+1.)*u.vfS*an*df;var f=vec2f(r.x*c-r.y*s,r.x*s+r.y*c)*k;
+ let m=o1+teta*.5;let left=(r.x*sin(m)-r.y*cos(m))>0.;
+ let lo=wrapA((-teta-u.vdiv)*.5);let ro=wrapA((-teta+u.vdiv)*.5);
+ var tq=select(-1.,1.,(left&&lo<0.)||(!left&&ro<0.))*u.vtS/rn;
+ f+=((v1+v2)*.5-v1)*u.vfV;tq+=((w1+w2)*.5-w1)*u.vtV;return vec3f(f,tq);}
+// partícula química (catalisador, intermediário, surfactante): unidades do Cabaret dentro, motor fora
+fn chem(i:u32,t:i32,b:vec4f,p0:vec2f,v0:vec2f){var p=p0;var v=v0;var o=b.w;var w=b.z;var glow=fract(b.x);
+ let gc=vec2i(floor(p/u.cs));let gd=i32(u.gd);let Re=u.vR*u.vsc;let Re2=Re*Re;var f=vec2f(0.);var tq=0.;var nAB=0.;
+ for(var oy=-1;oy<=1;oy++){for(var ox=-1;ox<=1;ox++){let cc=(gc+vec2i(ox,oy)+gd)%gd;let ci=u32(cc.x)+u32(cc.y)*u.gd;
+  for(var j=off[ci];j<off[ci+1u];j++){if(j==i){continue;}let aj=S2[j*2u];let de=wrapd(aj.xy-p);let r2=dot(de,de);if(r2>=Re2||r2<1e-10){continue;}
+   let bj=S2[j*2u+1u];let tj=i32(bj.x);let dc=de/u.vsc;let rc=sqrt(r2)/u.vsc;
+   if(tj==TCAT||tj==TINT){nAB+=1.;}
+   if(t==TSUR&&tj==TSUR){let pt=polar(o,bj.w,w,bj.z,v,aj.zw,dc,rc);f+=pt.xy;tq+=pt.z;if(rc<8.){f-=dc*pow(4./rc,9.);}}
+   else if(t==TSUR&&(tj==TCAT||tj==TINT)){f-=dc*pow(4./rc,6.)*.001;}
+   else if((t==TCAT||t==TINT)&&tj==TSUR){f-=dc*pow(4./rc,6.)*10.;}
+   else if(tj>0&&tj<TCAT){let re=sqrt(r2);if(re<.8){f-=dc/rc*(.8-re)*4.;}}}}}
+ let vl0=length(v);
+ if(t==TSUR){if(vl0<=u.vtemp){f+=.01*v/u.vdt;}}
+ else{if(vl0<=1.){f+=.01*v/u.vdt;}f+=(vec2f(rnd(i,31u),rnd(i,32u))-.5)*.02;}
+ v+=f*u.vdt;w+=tq*u.vdt;let vl=length(v);if(vl>2.){v*=2./vl;}w=clamp(w,-10.,10.);v*=u.vvisc;w*=u.vtvisc;
+ var nt=t;
+ if(t==TINT&&rnd(i,30u)<u.vpR2){let j=nearGas(i,p);if(j>=0&&atomicLoad(&claim[u32(j)])==i+1u){nt=TCAT;glow=.6;}}
+ let r=rnd(i,33u);let iso=select(0.,u.vkI,nAB<u.vall);
+ if(t==TSUR&&r<u.vkS){nt=0;}else if(t!=TSUR&&r<u.vkA+iso){nt=0;}
+ var dp=v*u.vdt*u.vsc+flowAt(p)*u.vflow;if(wal(p+dp)>.5){v=-v*.3;dp=-dp*.3;}p+=dp;
+ if(wal(p)>.5){let g=vec2f(wal(p+vec2f(2.,0.))-wal(p-vec2f(2.,0.)),wal(p+vec2f(0.,2.))-wal(p-vec2f(0.,2.)));if(dot(g,g)>1e-6){p-=normalize(g)*.6;}}
+ p-=u.L*floor(p/u.L);o=wrapA(o+w*u.vdt);glow*=u.vglow;
+ if(nt==0){A[i]=vec4f(p,v*u.vdt*u.vsc);B[i]=vec4f(0.,-1.,0.,0.);return;}
+ A[i]=vec4f(p,v);B[i]=vec4f(f32(nt)+min(glow,.98),-1.,w,o);atomicAdd(&vstb[8u+u32(nt-TCAT)],1u);}
+
+fn tx(p:vec2f)->vec2i{let q=p-u.L*floor(p/u.L);return clamp(vec2i(floor(q/u.fs)),vec2i(0),vec2i(i32(u.fg)-1));}
+fn fld(p:vec2f)->vec4f{return textureLoad(FT,tx(p),0);}fn wal(p:vec2f)->f32{return textureLoad(WT,tx(p),0).r;}
+fn fpl(r:f32,a:f32)->f32{if(r<u.beta){return (r/u.beta-1.)*2.;}if(r<1.){return a*(1.-abs(2.*r-1.-u.beta)/(1.-u.beta));}return 0.;}
+
+@compute @workgroup_size(128)fn main(@builtin(global_invocation_id)g:vec3u){let i=g.x;if(i>=u.n){return;}
+ let me=S2[i*2u];var b=S2[i*2u+1u];var p=me.xy;var v=me.zw;var t=i32(b.x);var e=i32(b.y);
+ if(t>=TCAT){chem(i,t,b,p,v);return;}
+ var nearCat=false;
+ if(e>=0){if(atomicLoad(&alive[e])==0u){e=-1;if(t>0){t=t-1+(t%2);}}}           // célula morreu: vira livre (miolo)
+ let isM=e>=0;let memb=t>0&&t%2==0;let sp=select(-1,(t-1)/2,t>0);
+ var c:Cell;if(isM){c=C[e];}
+ let gc=vec2i(floor(p/u.cs));let gd=i32(u.gd);var f=vec2f(0.);let ri2=u.ri*u.ri;
+ var joinE=-1;var joinSp=0;var nSame=0.;var nMem=0.;var nFix=0.;var filmSp=-1;let md=select(0,i32(spd(max(sp,0)).z+.5),t>0);
+ for(var oy=-1;oy<=1;oy++){for(var ox=-1;ox<=1;ox++){let cc=(gc+vec2i(ox,oy)+gd)%gd;let ci=u32(cc.x)+u32(cc.y)*u.gd;let a0=off[ci];let a1=off[ci+1u];
+  for(var j=a0;j<a1;j++){if(j==i){continue;}var d=wrapd(S2[j*2u].xy-p);let r2=dot(d,d);if(r2>=ri2||r2<1e-8){continue;}let r=sqrt(r2);let dh=d/r;let rn=r/u.ri;
+   let bj=S2[j*2u+1u];let tj=i32(bj.x);if(tj>=TCAT){if(t==0){if(tj==TCAT&&r<u.vrr*u.vsc){nearCat=true;}}else{f+=dh*fpl(rn,0.);}continue;}
+   let ej=i32(bj.y);let jM=ej>=0;let jmemb=tj>0&&tj%2==0;let sj=select(-1,(tj-1)/2,tj>0);var a=0.;
+   if(t==0){ if(jmemb&&r<1.4){joinE=ej;joinSp=sj;} if(tj%2==1&&!jM&&r<1.5&&i32(bj.z)==2&&i32(spd(sj).z+.5)==3){filmSp=sj;} }                                          // gás: só colide; encostou na membrana vira comida
+   else if(tj==0){ if(isM){continue;} a=W.info.y; }
+   else if(isM&&jM&&ej==e){ if(memb&&jmemb){a=0.;if(r<1.6){f-=dh*(1.6-r)*u.kS;}}else if(memb||jmemb){a=-.08;} }
+   else if(isM&&jM){ a=-.3;if(memb&&jmemb&&sp==sj){let gl=spd(sp).x;if(gl>0.){a=gl;}} }
+   else if(isM||jM){ let wm=(isM&&memb)||(jM&&jmemb);a=select(-.3,select(-.6,-.05,sp==sj),wm);if(!isM&&jM&&sp==sj&&r<1.6){joinE=ej;joinSp=sj;} }
+   else { a=mm(sp,sj);if(sp==sj){nSame+=1.;if(i32(bj.z)==2&&r<1.6){nFix+=1.;}} }
+   if(jM){nMem+=1.;}
+   f+=dh*fpl(rn,a);}}}
+ var ne=e;var nt=t;
+ if(t==0){let cl=atomicLoad(&claim[i]);
+  if(cl!=0u){let vc=v/(u.vsc*u.vdt);A[i]=vec4f(p,vc*min(1.,2./max(length(vc),1e-6)));B[i]=vec4f(f32(TSUR)+.98,-1.,0.,rnd(i,34u)*6.2832);atomicAdd(&vstb[8u+2],1u);return;}   // vira membrana (com brilho)
+  if(nearCat&&rnd(i,35u)<u.vpR1){A[i]=vec4f(p,(vec2f(rnd(i,36u),rnd(i,37u))-.5));B[i]=vec4f(f32(TINT)+.5,-1.,0.,0.);atomicAdd(&vstb[8u+1],1u);return;}}
+ let fl=flowAt(p);
+ var nz=b.z;var nw=b.w;
+ if(t==0){ if(joinE>=0&&rnd(i,1u)<u.pFeed*spd(joinSp).w){ne=joinE;nt=1+2*joinSp;}
+  else if(filmSp>=0&&rnd(i,8u)<.006){nt=1+2*filmSp;nz=select(0.,2.,rnd(i,9u)<.5);nw=rnd(i,10u)*6.283;}         // biofilme come gás e cresce
+  v=v*.9; p+=fl; }
+ else if(!isM&&md==2){                                                                       // hifa: segue o rastro e a comida
+  var h=b.w;let ch=sp%3;let fF=fld(p+vec2f(cos(h),sin(h))*6.);let fL=fld(p+vec2f(cos(h+.78),sin(h+.78))*6.);let fR=fld(p+vec2f(cos(h-.78),sin(h-.78))*6.);
+  let vF=fF[ch]+fF.w*.6;let vL=fL[ch]+fL.w*.6;let vR=fR[ch]+fR.w*.6;
+  if(vL>vF&&vL>=vR){h+=.5;}else if(vR>vF&&vR>vL){h-=.5;}h+=(rnd(i,11u)-.5)*.25;
+  v=v*.4+vec2f(cos(h),sin(h))*.3;f*=.3;nw=h;p+=fl*.3; }
+ else if(!isM&&md==3){                                                                       // biofilme: nadadora, fixa, esporo
+  var st=i32(b.z);var h=b.w;let F=fld(p);let food=F.w;let sig=F[sp%3];
+  let wn=max(max(wal(p+vec2f(2.,0.)),wal(p-vec2f(2.,0.))),max(wal(p+vec2f(0.,2.)),wal(p-vec2f(0.,2.))));
+  if(st==0){ if(rnd(i,12u)<.07){let g=vec2f(fld(p+vec2f(4.,0.)).w-fld(p-vec2f(4.,0.)).w,fld(p+vec2f(0.,4.)).w-fld(p-vec2f(0.,4.)).w);
+     if(rnd(i,13u)<.6&&dot(g,g)>1e-6){h=atan2(g.y,g.x);}else{h=rnd(i,14u)*6.283;}}
+    v=v*.6+vec2f(cos(h),sin(h))*.22;p+=fl*.4;
+    if((nFix>0.||wn>.5)&&food>.4&&rnd(i,15u)<.5){st=2;} else if(food>3.&&rnd(i,16u)<.0003){st=2;} }
+  else if(st==2){ v=vec2f(0.);f=vec2f(0.);
+    if(food<1.&&sig>3.&&rnd(i,17u)<.01){st=1;h=rnd(i,18u)*6.283;} else if(food<.3&&rnd(i,19u)<.002){nt=0;} }
+  else { h+=(rnd(i,20u)-.5)*.12;v=vec2f(cos(h),sin(h))*.7;f=vec2f(0.);if(food>3.&&rnd(i,21u)<.2){st=0;} }
+  nz=f32(st);nw=h; }
+ else if(!isM){
+  v*=.85;p+=fl*.5;
+  if(joinE>=0&&rnd(i,2u)<u.pJoin){ne=joinE;nt=1+2*sp;}
+  else if(md==1&&nSame>=u.bth&&nMem<1.&&rnd(i,3u)<u.pBirth){                                         // nasce uma célula
+   let s=hsh(i+u.step*977u)%u.nc;if(atomicCompareExchangeWeak(&alive[s],0u,3u).exchanged){spw[s*2u]=vec4f(p,f32(sp),3.);spw[s*2u+1u]=vec4f(rnd(i,4u)*6.283,0.,0.,0.);atomicStore(&alive[u.nc+s],u.step);ne=i32(s);nt=1+2*sp;}}
+ } else {
+  var d=wrapd(p-vec2f(c.x,c.y));let r=length(d);let dn=select(vec2f(1,0),d/r,r>1e-3);let R=c.R;
+  if(c.splitTo>=0.&&dot(d,vec2f(c.sdx,c.sdy))>0.){ne=i32(c.splitTo);}
+  if(memb){f+=-(r-R)*u.kM*dn;if(c.conv<0.&&rnd(i,5u)< -c.conv){nt=t-1;}}
+  else{f+=-max(r-(R-.2),0.)*u.kC*dn;if(c.conv>0.&&r>R-2.6&&rnd(i,6u)<c.conv){nt=t+1;}
+   if(rnd(i,7u)<u.pBurn*(1.+c.mot*20.)){nt=0;ne=-1;}}
+  f+=vec2f(cos(c.dir),sin(c.dir))*c.mot;p+=fl*.2;
+ }
+ v=v*u.fric+f*u.force;let vl=length(v);if(vl>1.){v/=vl;}
+ if(wal(p+v)>.5){v=-v*.3;}p+=v;
+ if(wal(p)>.5){let g=vec2f(wal(p+vec2f(2.,0.))-wal(p-vec2f(2.,0.)),wal(p+vec2f(0.,2.))-wal(p-vec2f(0.,2.)));if(dot(g,g)>1e-6){p-=normalize(g)*.6;}else{p+=vec2f(rnd(i,22u)-.5,rnd(i,23u)-.5);}}
+ p-=u.L*floor(p/u.L);
+ if(nt==0){nz=0.;}
+ A[i]=vec4f(p,v);B[i]=vec4f(f32(nt),f32(ne),nz,nw);
+ if(ne>=0&&ne==e){let dd=wrapd(p-vec2f(c.x,c.y));let o=u32(ne)*5u;atomicAdd(&acc[o],i32(dd.x*256.));atomicAdd(&acc[o+1u],i32(dd.y*256.));atomicAdd(&acc[o+2u],1);
+  if(nt%2==0){atomicAdd(&acc[o+3u],1);}else{atomicAdd(&acc[o+4u],i32(dot(dd,dd)*16.));}}
+ let fi=u.nc*5u+fidx(p)*4u;if(nt==0){atomicAdd(&acc[fi+3u],40);}else if(nt%2==0){atomicAdd(&acc[fi+u32((nt-1)/2)%3u],90);}else if(ne<0){var dp=25;if(md==2){dp=70;}if(md==3){dp=select(select(10,0,i32(nz)==1),130,i32(nz)==2);}atomicAdd(&acc[fi+u32((nt-1)/2)%3u],dp);}
+}`);
+// ---- campo: difusão + evaporação ----
+const pField=cp(`@group(0)@binding(1)var<storage,read>F:array<vec4f>;@group(0)@binding(2)var<storage,read_write>F2:array<vec4f>;@group(0)@binding(3)var<storage,read_write>dep:array<atomic<i32>>;@group(0)@binding(4)var FTw:texture_storage_2d<rgba32float,write>;
+@compute @workgroup_size(8,8)fn main(@builtin(global_invocation_id)g:vec3u){let n=i32(u.fg);if(g.x>=u.fg||g.y>=u.fg){return;}let x=i32(g.x);let y=i32(g.y);var s=vec4f(0.);
+ for(var oy=-1;oy<=1;oy++){for(var ox=-1;ox<=1;ox++){let w=select(.0625,.125,ox==0||oy==0);let ww=select(w,.25,ox==0&&oy==0);s+=F[u32((x+ox+n)%n)+u32((y+oy+n)%n)*u.fg]*ww;}}
+ let k=g.x+g.y*u.fg;let o=u.nc*5u+k*4u;let dd=vec4f(f32(atomicExchange(&dep[o],0)),f32(atomicExchange(&dep[o+1u],0)),f32(atomicExchange(&dep[o+2u],0)),f32(atomicExchange(&dep[o+3u],0)))/1000.;
+ let nv=s*u.decay+dd;F2[k]=nv;textureStore(FTw,vec2i(i32(g.x),i32(g.y)),nv);}`);
+// ---- células: centro, raio, membrana, direção, brotamento, morte ----
+const pCell=cp(`@group(0)@binding(1)var<storage,read_write>C:array<Cell>;@group(0)@binding(2)var<storage,read_write>alive:array<atomic<u32>>;@group(0)@binding(3)var<storage,read_write>acc:array<atomic<i32>>;
+@group(0)@binding(4)var<storage,read_write>spw:array<vec4f>;@group(0)@binding(6)var<storage,read>F:array<vec4f>;@group(0)@binding(7)var<storage,read_write>st:array<atomic<u32>>;
+fn food(p:vec2f)->f32{let q=p-u.L*floor(p/u.L);return F[fidx(q)].w;}
+@compute @workgroup_size(64)fn main(@builtin(global_invocation_id)g:vec3u){let i=g.x;if(i>=u.nc){return;}
+ let al=atomicLoad(&alive[i]);if(al==0u){return;}
+ var c=C[i];
+ if(al==3u){let f=atomicLoad(&alive[u.nc+i]);if(f==0u||f>u.step){return;}             // nascimento pendente: ativa
+  let a=spw[i*2u];let b=spw[i*2u+1u];c=Cell(a.x,a.y,a.w,a.z,b.x,0.,0.,0.,1.,0.,-1.,0.,0.,spd(i32(a.z)).y*(.7+.6*rnd(i,11u)),b.y,u.life*(.6+.8*rnd(i,12u)));
+  atomicStore(&alive[u.nc+i],0u);atomicStore(&alive[i],1u);C[i]=c;return;}
+ let o=i*5u;let n=f32(atomicExchange(&acc[o+2u],0));let sx=f32(atomicExchange(&acc[o],0))/256.;let sy=f32(atomicExchange(&acc[o+1u],0))/256.;
+ let nm=f32(atomicExchange(&acc[o+3u],0));let sr2=f32(atomicExchange(&acc[o+4u],0))/16.;
+ c.age+=1.;if(c.splitTo>=0.){c.splitTo=-1.;}
+ if((n<3.&&c.age>200.)||c.age>c.life){atomicStore(&alive[i],0u);return;}
+ if(n>0.){c.x+=sx/n;c.y+=sy/n;c.x-=u.L*floor(c.x/u.L);c.y-=u.L*floor(c.y/u.L);}
+ c.n=n;c.nm=nm;let nin=max(1.,n-nm);let Rc=sqrt(2.*sr2/nin);let Rt=max(2.5,min(Rc+u.mGap,sqrt(nin*1.6/3.1416)+u.mGap+1.));c.R+=(Rt-c.R)*.015;
+ let nmT=max(8.,6.2832*c.R/.95);c.conv=clamp((nmT-nm)/max(n,1.)*.35,-.02,.05);
+ let s=i32(c.sp);c.mot=spc(s).w*min(1.,n/40.);
+ if(c.mot>0.){let p=vec2f(c.x,c.y);var best=c.dir;var bv=-1.;for(var k=0;k<5;k++){let a=c.dir+(f32(k)-2.)*.5;let fv=food(p+vec2f(cos(a),sin(a))*(c.R+6.));if(fv>bv){bv=fv;best=a;}}
+  c.dir+=(best-c.dir)*.01+(rnd(i,13u)-.5)*.06;}
+ if(n>c.splitN&&c.age>150.){for(var k=0u;k<4u;k++){let s2=hsh(i*31u+k+u.step*7u)%u.nc;if(atomicCompareExchangeWeak(&alive[s2],0u,3u).exchanged){
+   let a=rnd(i,14u+k)*6.2832;c.splitTo=f32(s2);c.sdx=cos(a);c.sdy=sin(a);
+   spw[s2*2u]=vec4f(c.x+c.sdx*c.R*.45,c.y+c.sdy*c.R*.45,c.sp,c.R*.7);spw[s2*2u+1u]=vec4f(c.dir+1.,c.gen+1.,0.,0.);atomicStore(&alive[u.nc+s2],u.step+1u);c.age=min(c.age,c.life*.5);break;}}}
+ C[i]=c;atomicAdd(&st[0],1u);atomicAdd(&st[1],u32(n));}`);
+const BG=(pl,bufs)=>dev.createBindGroup({layout:pl.getBindGroupLayout(0),entries:[bU,...bufs].map((b,i)=>({binding:i,resource:{buffer:b}}))});
+const BGm=(pl,m)=>dev.createBindGroup({layout:pl.getBindGroupLayout(0),entries:Object.entries(m).map(([k,b])=>({binding:+k,resource:{buffer:b}}))});
+const gCount=BG(pCount,[bA,bCnt,bCellOf]),gScan=BG(pScan,[bCnt,bOff]),gScat=BG(pScat,[bA,bB,bCellOf,bOff,bCur,bS2]),
+ gForce=dev.createBindGroup({layout:pForce.getBindGroupLayout(0),entries:[...Object.entries({0:bU,1:bS2,3:bOff,4:bC,5:bAl,6:bAt,7:bA,8:bB,10:bSp,12:bW,15:bClaim,16:bStat}).map(([k,b])=>({binding:+k,resource:{buffer:b}})),{binding:13,resource:FT.createView()},{binding:14,resource:WT.createView()}]}),gField=dev.createBindGroup({layout:pField.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:bU}},{binding:1,resource:{buffer:bF}},{binding:2,resource:{buffer:bF2}},{binding:3,resource:{buffer:bAt}},{binding:4,resource:FT.createView()}]}),gCell=BGm(pCell,{0:bU,1:bC,2:bAl,3:bAt,4:bSp,6:bF,7:bStat,12:bW});
+const WG=n=>Math.ceil(n/256);
+const gClaim=BGm(pClaim,{0:bU,1:bS2,3:bOff,15:bClaim});
+function encStep(enc){upU1(enc);enc.clearBuffer(bCur);enc.clearBuffer(bClaim);const c=enc.beginComputePass();
+ c.setPipeline(pCount);c.setBindGroup(0,gCount);c.dispatchWorkgroups(WG(N));
+ c.setPipeline(pScan);c.setBindGroup(0,gScan);c.dispatchWorkgroups(1);
+ c.setPipeline(pScat);c.setBindGroup(0,gScat);c.dispatchWorkgroups(WG(N));
+ c.setPipeline(pClaim);c.setBindGroup(0,gClaim);c.dispatchWorkgroups(Math.ceil(N/128));
+ c.setPipeline(pForce);c.setBindGroup(0,gForce);c.dispatchWorkgroups(Math.ceil(N/128));
+ c.setPipeline(pField);c.setBindGroup(0,gField);c.dispatchWorkgroups(Math.ceil(FG/8),Math.ceil(FG/8));c.end();
+ enc.copyBufferToBuffer(bF2,0,bF,0,FG*FG*16);
+ const c2=enc.beginComputePass();c2.setPipeline(pCell);c2.setBindGroup(0,gCell);c2.dispatchWorkgroups(Math.ceil(NC/64));c2.end();step++}
+// o número do passo muda a cada passo dentro do mesmo envio: uniform por passo via cópia
+const bSteps=dev.createBuffer({size:4*1024,usage:CSRC|CD});let stepBase=0,stepIdx=0;
+function upU1(enc){enc.copyBufferToBuffer(bSteps,stepIdx*4,bU,20,4);stepIdx++}
+// ---- desenho ----
+const cv=document.getElementById('cv'),ctx=cv.getContext('webgpu'),fmt=navigator.gpu.getPreferredCanvasFormat();ctx.configure({device:dev,format:fmt,alphaMode:'opaque'});
+let view={cx:L/2,cy:L/2,zoom:q('z',2.5)};
+const drawM=mod(`@group(0)@binding(1)var<storage,read>A:array<vec4f>;@group(0)@binding(2)var<storage,read>B:array<vec4f>;
+struct VO{@builtin(position)p:vec4f,@location(0)q:vec2f,@location(1)c:vec3f};
+@vertex fn vs(@builtin(vertex_index)vi:u32,@builtin(instance_index)ii:u32)->VO{var o:VO;let Q=array(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(-1,1),vec2f(1,-1),vec2f(1,1));let q=Q[vi];
+ let d=wrapd(A[ii].xy-vec2f(u.cx,u.cy));let s=u.zoom/u.L;let t=i32(B[ii].x);let e=i32(B[ii].y);
+  var col=vec3f(.55,.6,.75)*.18;var sz=.45;var qq=q;
+ if(t>=40){let gl=fract(B[ii].x);
+  if(t==40){col=vec3f(1.,.3,.1)*1.4;sz=1.;}else if(t==41){col=vec3f(.7,.25,.9)*.55;sz=.6;}
+  else{col=vec3f(1.,.74,.3)*.85;sz=.85;let an=B[ii].w;let ca=cos(an);let sa=sin(an);let e2=q*vec2f(1.5,.55);qq=vec2f(e2.x*ca-e2.y*sa,-(e2.x*sa+e2.y*ca));}
+  col=mix(col,vec3f(1.,.95,.8)*2.2,min(gl*1.2,1.));sz*=1.+gl*.6;}
+ else if(t>0){let s2=(t-1)/2;col=spc(s2).rgb;let md=i32(spd(s2).z+.5);let st=i32(B[ii].z);
+  if(t%2==0){col=mix(col,vec3f(1.),.35)*1.15;sz=.9;}else if(e>=0){col*=.2;sz=1.1;}
+  else if(md==2){col=mix(col,vec3f(1.,.85,.5),.3)*.9;sz=.55;}
+  else if(md==3){if(st==2){col*=.55;sz=1.25;}else if(st==1){col=mix(col,vec3f(1.),.6)*1.3;sz=.45;}else{col*=.45;sz=.75;}}
+  else{col*=.3;sz=.8;}}
+ let px=u.psz*sz*s*2.;let ps=px*u.H*.5;col*=clamp(2.5/ps,.12,1.5);let sc=vec2f(d.x*s*2.*u.asp,-d.y*s*2.);o.p=vec4f(sc+qq*vec2f(px*u.asp,px),0,1);o.q=q;o.c=col;return o;}
+@fragment fn fs(i:VO)->@location(0)vec4f{let g=exp(-dot(i.q,i.q)*3.2);return vec4f(i.c*g,1.);}`);
+const pDraw=dev.createRenderPipeline({layout:'auto',vertex:{module:drawM,entryPoint:'vs'},fragment:{module:drawM,entryPoint:'fs',targets:[{format:'rgba16float',blend:{color:{srcFactor:'one',dstFactor:'one'},alpha:{srcFactor:'one',dstFactor:'one'}}}]},primitive:{topology:'triangle-list'}});
+const postSrc=`@group(0)@binding(1)var H:texture_2d<f32>;@group(0)@binding(2)var<storage,read>F:array<vec4f>;@group(0)@binding(3)var WT:texture_2d<f32>;
+fn wl(w:vec2f)->f32{let q=w/u.fs-.5;let a=floor(q);let fr=q-a;let n=i32(u.fg);let x0=(i32(a.x)%n+n)%n;let y0=(i32(a.y)%n+n)%n;let x1=(x0+1)%n;let y1=(y0+1)%n;
+ return mix(mix(textureLoad(WT,vec2i(x0,y0),0).r,textureLoad(WT,vec2i(x1,y0),0).r,fr.x),mix(textureLoad(WT,vec2i(x0,y1),0).r,textureLoad(WT,vec2i(x1,y1),0).r,fr.x),fr.y);}
+@vertex fn vs(@builtin(vertex_index)i:u32)->@builtin(position)vec4f{let p=array(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));return vec4f(p[i],0,1);}
+fn fld(w:vec2f)->vec4f{let q=w/u.fs-.5;let a=floor(q);let fr=q-a;let n=i32(u.fg);let x0=(i32(a.x)%n+n)%n;let y0=(i32(a.y)%n+n)%n;let x1=(x0+1)%n;let y1=(y0+1)%n;
+ return mix(mix(F[x0+y0*n],F[x1+y0*n],fr.x),mix(F[x0+y1*n],F[x1+y1*n],fr.x),fr.y);}
+@fragment fn fs(@builtin(position)fc:vec4f)->@location(0)vec4f{var c=textureLoad(H,vec2i(fc.xy),0).rgb;
+ let ndc=vec2f(fc.x/u.W*2.-1.,1.-fc.y/u.H*2.);let s=u.zoom/u.L;let w=vec2f(u.cx,u.cy)+vec2f(ndc.x/(2.*s*u.asp),-ndc.y/(2.*s));let f=fld(w);
+ let fe=1.-exp(-f*.08);c+=(spc(0).rgb*fe.x+spc(1%i32(W.info.x)).rgb*fe.y+spc(2%i32(W.info.x)).rgb*fe.z)*u.fog*.35+vec3f(.25,.3,.5)*fe.w*u.fog*.12;
+ c=1.-exp(-c*u.expo);let wv=wl(w);let rk=smoothstep(.35,.65,wv);c=mix(c,vec3f(.07,.08,.1)+vec3f(.05,.06,.08)*sin(w.x*.7+sin(w.y*.5)*2.),rk);c+=vec3f(.12,.14,.16)*(smoothstep(.2,.5,wv)-rk)*.8;let l=dot(c,vec3f(.3,.5,.2));c=mix(vec3f(l),c,1.2);return vec4f(pow(max(c,vec3f(0)),vec3f(.92)),1);}`;
+const postM=mod(postSrc);
+const mkPost=f=>dev.createRenderPipeline({layout:'auto',vertex:{module:postM,entryPoint:'vs'},fragment:{module:postM,entryPoint:'fs',targets:[{format:f}]},primitive:{topology:'triangle-list'}});
+const pPost=mkPost(fmt),pPost8=mkPost('rgba8unorm');
+let H,gDraw;
+function resize(){const r=q('res',Math.min(2,devicePixelRatio||1));cv.width=Math.round(innerWidth*r);cv.height=Math.round(innerHeight*r);
+ H=dev.createTexture({size:[cv.width,cv.height],format:'rgba16float',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING});
+ gDraw=dev.createBindGroup({layout:pDraw.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:bU}},{binding:1,resource:{buffer:bA}},{binding:2,resource:{buffer:bB}},{binding:12,resource:{buffer:bW}}]})}
+resize();addEventListener('resize',resize);
+const gPostFor=pl=>dev.createBindGroup({layout:pl.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:bU}},{binding:1,resource:H.createView()},{binding:2,resource:{buffer:bF}},{binding:3,resource:WT.createView()},{binding:12,resource:{buffer:bW}}]});
+function encDraw(enc,target,pl){const r=enc.beginRenderPass({colorAttachments:[{view:H.createView(),loadOp:'clear',clearValue:{r:0,g:0,b:0,a:1},storeOp:'store'}]});r.setPipeline(pDraw);r.setBindGroup(0,gDraw);r.draw(6,N);r.end();
+ const o=enc.beginRenderPass({colorAttachments:[{view:target,loadOp:'clear',clearValue:{r:0,g:0,b:0,a:1},storeOp:'store'}]});o.setPipeline(pl);o.setBindGroup(0,gPostFor(pl));o.draw(3);o.end()}
+// ---- laço ----
+function run(k,draw){const st=new Uint32Array(k);for(let i=0;i<k;i++)st[i]=step+i;dev.queue.writeBuffer(bSteps,0,st);upU();stepIdx=0;
+ const enc=dev.createCommandEncoder();enc.clearBuffer(bStat);for(let i=0;i<k;i++)encStep(enc);if(draw)encDraw(enc,ctx.getCurrentTexture().createView(),pPost);dev.queue.submit([enc.finish()])}
+let stats={cel:0,mem:0,cat:0,int:0,sur:0},reading=false;const bRead=dev.createBuffer({size:64,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+function readStats(k){if(reading)return;reading=true;const enc=dev.createCommandEncoder();enc.copyBufferToBuffer(bStat,0,bRead,0,64);dev.queue.submit([enc.finish()]);
+ bRead.mapAsync(GPUMapMode.READ).then(()=>{const a=new Uint32Array(bRead.getMappedRange().slice(0));bRead.unmap();stats={cel:Math.round(a[0]/k),mem:Math.round(a[1]/k),cat:Math.round(a[8]/k),int:Math.round(a[9]/k),sur:Math.round(a[10]/k)};reading=false})}
+async function snap(){const W=cv.width,Hh=cv.height,bpr=Math.ceil(W*4/256)*256;const t8=dev.createTexture({size:[W,Hh],format:'rgba8unorm',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+ const rb=dev.createBuffer({size:bpr*Hh,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});upU();const enc=dev.createCommandEncoder();encDraw(enc,t8.createView(),pPost8);
+ enc.copyTextureToBuffer({texture:t8},{buffer:rb,bytesPerRow:bpr},[W,Hh]);dev.queue.submit([enc.finish()]);await rb.mapAsync(GPUMapMode.READ);const src=new Uint8Array(rb.getMappedRange());
+ const c2=document.createElement('canvas');c2.width=W;c2.height=Hh;const x=c2.getContext('2d');const im=x.createImageData(W,Hh);for(let y=0;y<Hh;y++)im.data.set(src.subarray(y*bpr,y*bpr+W*4),y*W*4);x.putImageData(im,0,0);
+ rb.unmap();rb.destroy();t8.destroy();return c2.toDataURL('image/jpeg',.9)}
+async function cells(){const rb=dev.createBuffer({size:NC*64,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ}),ra=dev.createBuffer({size:NC*4,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+ const enc=dev.createCommandEncoder();enc.copyBufferToBuffer(bC,0,rb,0,NC*64);enc.copyBufferToBuffer(bAl,0,ra,0,NC*4);dev.queue.submit([enc.finish()]);await rb.mapAsync(GPUMapMode.READ);await ra.mapAsync(GPUMapMode.READ);
+ const c=new Float32Array(rb.getMappedRange().slice(0)),al=new Uint32Array(ra.getMappedRange().slice(0));rb.destroy();ra.destroy();const o=[];
+ for(let i=0;i<NC;i++)if(al[i]===1){const k=i*16;o.push({i,x:c[k],y:c[k+1],R:c[k+2],sp:c[k+3],dir:c[k+4],mot:c[k+5],age:c[k+7],n:c[k+8],nm:c[k+9],gen:c[k+14]})}return o}
+function tourView(){const t=step*.00012;view.cx=(L*(.5+.42*Math.sin(t*1.3)))%L;view.cy=(L*(.5+.42*Math.sin(t*.9+1)))%L;view.zoom=q('z',2.5)*(1+.6*Math.sin(t*2.1)**2)}
+async function tour(k){for(let i=0;i<k;i+=20)run(Math.min(20,k-i),false);tourView();return snap()}
+async function parts(){const ra=dev.createBuffer({size:N*16,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ}),rb=dev.createBuffer({size:N*16,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+ const enc=dev.createCommandEncoder();enc.copyBufferToBuffer(bA,0,ra,0,N*16);enc.copyBufferToBuffer(bB,0,rb,0,N*16);dev.queue.submit([enc.finish()]);await ra.mapAsync(GPUMapMode.READ);await rb.mapAsync(GPUMapMode.READ);
+ const a=Array.from(new Float32Array(ra.getMappedRange().slice(0))),b=Array.from(new Float32Array(rb.getMappedRange().slice(0)));ra.destroy();rb.destroy();return {a,b}}
+async function vstats(){const {a,b}=await parts();const S=[];const c=[0,0,0,0];for(let i=0;i<N;i++){const t=Math.floor(b[i*4]);if(t===0)c[0]++;if(t>=40){c[t-39]++;if(t===42)S.push(i)}}
+ const R=1.4,G=new Map(),key=(x,y)=>((x%GD2+GD2)%GD2)+','+((y%GD2+GD2)%GD2),GD2=Math.floor(L/R);const par=S.map((_,k)=>k);const f=k=>par[k]===k?k:(par[k]=f(par[k]));
+ S.forEach((i,k)=>{const x=Math.floor(a[i*4]/R),y=Math.floor(a[i*4+1]/R);const kk=key(x,y);(G.get(kk)||G.set(kk,[]).get(kk)).push(k)});
+ S.forEach((i,k)=>{const x=Math.floor(a[i*4]/R),y=Math.floor(a[i*4+1]/R);for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(const m of G.get(key(x+dx,y+dy))||[]){if(m<=k)continue;const j=S[m];
+  let ex=Math.abs(a[i*4]-a[j*4]),ey=Math.abs(a[i*4+1]-a[j*4+1]);ex=Math.min(ex,L-ex);ey=Math.min(ey,L-ey);if(ex*ex+ey*ey<R*R)par[f(k)]=f(m)}});
+ const sz={};S.forEach((_,k)=>{const r=f(k);sz[r]=(sz[r]||0)+1});const cl=Object.values(sz).filter(v=>v>=10).sort((x,y)=>y-x);
+ return {step,gas:c[0],cat:c[1],int:c[2],sur:c[3],nves:cl.length,top:cl.slice(0,8).join(',')}}
+function seedHere(x,y){const a=new Float32Array(4),b=new Float32Array([40,-1,0,0]);for(let k=0;k<16;k++){const i=Math.floor(Math.random()*N),an=Math.random()*6.283,r=1.2*Math.sqrt(Math.random());
+ a.set([(x+Math.cos(an)*r+L)%L,(y+Math.sin(an)*r+L)%L,0,0]);dev.queue.writeBuffer(bA,i*16,a);dev.queue.writeBuffer(bB,i*16,b)}}
+window.__dbg={vstats,seedHere,newWorld,genWorld,get world(){return WORLD},parts,tour,snap,cells,run:async k=>{for(let i=0;i<k;i+=20)run(Math.min(20,k-i),false);readStats(Math.min(20,k));await dev.queue.onSubmittedWorkDone();await new Promise(r=>setTimeout(r,0));return stats},
+ bench:async k=>{await dev.queue.onSubmittedWorkDone();const t=performance.now();for(let i=0;i<k;i+=20)run(Math.min(20,k-i),false);await dev.queue.onSubmittedWorkDone();return k/((performance.now()-t)/1000)},
+ view,P,L,N,get step(){return step},get stats(){return stats}};
+const ptr=new Map();let pinch=0;
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);ptr.set(e.pointerId,[e.clientX,e.clientY])};cv.onpointerup=cv.onpointercancel=e=>{ptr.delete(e.pointerId);pinch=0};
+cv.onpointermove=e=>{if(!ptr.has(e.pointerId))return;const o=ptr.get(e.pointerId);if(ptr.size===1){const s=L/view.zoom/innerHeight;view.cx-=(e.clientX-o[0])*s;view.cy-=(e.clientY-o[1])*s}
+ ptr.set(e.pointerId,[e.clientX,e.clientY]);if(ptr.size===2){const [a,b]=[...ptr.values()];const d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(pinch)view.zoom=Math.max(1,Math.min(60,view.zoom*d/pinch));pinch=d}};
+cv.onwheel=e=>{e.preventDefault();view.zoom=Math.max(1,Math.min(60,view.zoom*Math.exp(-e.deltaY*.001)))};
+let busy=false;const nwB=document.getElementById('nw');
+async function statsNow(k){await dev.queue.onSubmittedWorkDone();while(reading)await new Promise(r=>setTimeout(r,20));readStats(k);while(reading)await new Promise(r=>setTimeout(r,20));return stats}
+async function newWorld(){if(busy)return;busy=true;paused=true;nwB.textContent='sorteando…';let tries=0;
+ for(;tries<5;tries++){genWorld(Math.floor(Math.random()*1e6));for(let i=0;i<400;i+=20)run(20,false);const st=await statsNow(20);
+  const dead=P.ves?false:st.cel===0&&WORLD.movers===0,boom=st.mem>.7*N;WORLD.check=`${st.cel} células após 400 passos`;if(!dead&&!boom)break}
+ WORLD.tries=tries+1;nwB.textContent='mundo novo';paused=false;busy=false}
+{const pan=document.getElementById('pan');const S=[['vpR1','fome do catalisador',.0005,.03,1],['vkA','desgaste do catalisador',0,.004,0],['vkI','catalisador sozinho morre',0,.03,0],['vkS','renovação da membrana',0,.003,0],['vdiv','curvatura (menor = vesícula maior)',.15,.6,0],['vtemp','agitação da membrana',0,.6,0],['vflow','corrente leva vesículas',0,1.5,0]];
+ const lg=(x,a,b)=>a*Math.pow(b/a,x),il=(v,a,b)=>Math.log(v/a)/Math.log(b/a);let open=!q('panel0',0);
+ const draw=()=>{pan.innerHTML='<b>'+(open?'▾':'▸')+' controles da vesícula</b>'+(open?S.map(([k,n,a,b,l])=>`<label>${n} <span id="v_${k}">${(+P[k]).toPrecision(2)}</span><input type="range" min="0" max="1" step=".001" data-k="${k}" value="${l?il(P[k],a,b):(P[k]-a)/(b-a)}"></label>`).join('')+'<div style="margin-top:6px;opacity:.8">c = semente de catalisador no centro<br>h esconde tudo</div>':'');
+  pan.querySelector('b').onclick=()=>{open=!open;draw()};pan.querySelectorAll('input').forEach(el=>el.oninput=()=>{const [k,,a,b,l]=S.find(x=>x[0]===el.dataset.k);const x=+el.value;P[k]=l?lg(x,a,b):a+x*(b-a);document.getElementById('v_'+k).textContent=(+P[k]).toPrecision(2)})};
+ if(P.ves)draw();}
+addEventListener('keydown',e=>{if(e.key==='c')seedHere(view.cx,view.cy);if(e.key==='h')document.body.classList.toggle('hide');if(e.key==='n'||e.key===' ')newWorld()});
+nwB.onclick=newWorld;
+let SPF=q('spf',3),nodraw=q('nodraw',0),fpsT=performance.now(),fpsN=0;const hud=document.getElementById('hud');
+let paused=false;function frame(){if(!nodraw&&!paused){if(q('tour',0))tourView();run(SPF,true);fpsN++;if(fpsN%15===0)readStats(SPF);const t=performance.now();if(t-fpsT>1000){const sps=fpsN*SPF*1000/(t-fpsT);fpsN=0;fpsT=t;
+ hud.textContent=`${(N/1000).toFixed(0)} mil partículas · ${sps.toFixed(0)} passos/s\nmundo ${WORLD.seed} · ${WORLD.K} espécies (${WORLD.cells} fazem célula, ${WORLD.movers} nadam)\n${WORLD.film} biofilme · ${WORLD.hifa} hifa · rochas: ${WORLD.walls}\ncomida ${WORLD.food} · espécies ${WORLD.layout} · corrente ${P.flow.toFixed(2)}\n${P.ves?`vesículas: ${stats.sur} membrana · ${stats.cat} catalisador · ${stats.int} intermediário`:`${stats.cel} células · ${stats.mem} partículas em células`}\nc = semente de catalisador no centro · espaço ou botão = mundo novo · arraste/pinça · h esconde`}}requestAnimationFrame(frame)}
+requestAnimationFrame(frame);
+})().catch(e=>err(String(e&&e.stack||e)));
+</script>
+
+</body></html>
