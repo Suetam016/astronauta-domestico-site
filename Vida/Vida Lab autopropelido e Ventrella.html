@@ -17,9 +17,10 @@ body.hide #hud,body.hide #nw{display:none}
 #lab .hint{color:#8a9;font-size:10.5px;line-height:1.35;white-space:normal}
 body.hide #lab{display:none}
 #rec{position:fixed;left:max(10px,env(safe-area-inset-left,0px));top:calc(96px + env(safe-area-inset-top,0px));background:#123a;color:var(--fg);border:1px solid #4a8;border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer;z-index:5}
+#uplink{position:fixed;left:10px;bottom:10px;z-index:99;color:#fff;background:#000c;padding:6px 10px;border-radius:6px;font:12px monospace;max-width:90vw;word-break:break-all}
 body.recording #rec{display:none}
 </style>
-<canvas id="cv"></canvas><button id="nw">mundo novo</button><button id="rec">● gravar</button><div id="lab"></div><div id="hud"></div><div id="err"></div>
+<canvas id="cv"></canvas><button id="nw">mundo novo</button><button id="rec">● gravar</button><div id="uplink"></div><div id="lab"></div><div id="hud"></div><div id="err"></div>
 <script>
 const Q=new URLSearchParams(location.search),q=(k,d)=>Q.has(k)?+Q.get(k):d;
 const err=m=>{document.getElementById('err').textContent+=m+'\n'};
@@ -303,6 +304,10 @@ recB.onclick=()=>{
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);
   a.download='vida-lab-pps.webm';a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  // sobe o vídeo para devolver o link (catbox)
+  const up=document.getElementById('uplink');if(up)up.textContent='ENVIANDO VÍDEO…';
+  const fd=new FormData();fd.append('reqtype','fileupload');fd.append('fileToUpload',blob,'vida-lab-pps.webm');
+  fetch('https://catbox.moe/user/api.php',{method:'POST',body:fd}).then(r=>r.text()).then(t=>{if(up)up.textContent='LINK: '+t;}).catch(e=>{if(up)up.textContent='UPLOAD FALHOU: '+e.message;});
   document.body.classList.remove('hide');document.body.classList.remove('recording');
   recB.textContent='● gravar';rec=null;
  };
