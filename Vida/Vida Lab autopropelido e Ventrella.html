@@ -16,8 +16,10 @@ body.hide #hud,body.hide #nw{display:none}
 #lab select,#lab button{background:#123a;color:var(--fg);border:1px solid #4a8;border-radius:6px;padding:3px 6px;font:inherit}
 #lab .hint{color:#8a9;font-size:10.5px;line-height:1.35;white-space:normal}
 body.hide #lab{display:none}
+#rec{position:fixed;left:max(10px,env(safe-area-inset-left,0px));top:calc(96px + env(safe-area-inset-top,0px));background:#123a;color:var(--fg);border:1px solid #4a8;border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer;z-index:5}
+body.recording #rec{display:none}
 </style>
-<canvas id="cv"></canvas><button id="nw">mundo novo</button><div id="lab"></div><div id="hud"></div><div id="err"></div>
+<canvas id="cv"></canvas><button id="nw">mundo novo</button><button id="rec">● gravar</button><div id="lab"></div><div id="hud"></div><div id="err"></div>
 <script>
 const Q=new URLSearchParams(location.search),q=(k,d)=>Q.has(k)?+Q.get(k):d;
 const err=m=>{document.getElementById('err').textContent+=m+'\n'};
@@ -283,6 +285,33 @@ async function newWorld(){if(busy)return;if(P.pps>.5){initPPS(Math.floor(Math.ra
  WORLD.tries=tries+1;nwB.textContent='mundo novo';paused=false;busy=false}
 addEventListener('keydown',e=>{if(e.key==='h')document.body.classList.toggle('hide');if(e.key==='n'||e.key===' ')newWorld()});
 nwB.onclick=newWorld;
+// ---- gravação do canvas (botão ● gravar) ----
+let rec=null,recChunks=[];
+const recB=document.getElementById('rec');
+recB.onclick=()=>{
+ if(rec){rec.stop();return}
+ let stream;
+ try{stream=cv.captureStream(30)}catch(e){err('Não consegui capturar o canvas: '+e.message);return}
+ const types=['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'];
+ let mr=null;
+ for(const t of types){try{mr=new MediaRecorder(stream,{mimeType:t,videoBitsPerSecond:8000000});break}catch(e){}}
+ if(!mr){try{mr=new MediaRecorder(stream)}catch(e){err('MediaRecorder indisponível: '+e.message);return}}
+ rec=mr;recChunks=[];
+ mr.ondataavailable=e=>{if(e.data&&e.data.size)recChunks.push(e.data)};
+ mr.onstop=()=>{
+  const blob=new Blob(recChunks,{type:'video/webm'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+  a.download='vida-lab-pps.webm';a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  document.body.classList.remove('hide');document.body.classList.remove('recording');
+  recB.textContent='● gravar';rec=null;
+ };
+ mr.start(250);
+ document.body.classList.add('hide');
+ setTimeout(()=>document.body.classList.add('recording'),500);
+ recB.textContent='■ gravando… para em 32s';
+ setTimeout(()=>{if(rec)rec.stop()},32000);
+};
 let SPF=q('spf',3),nodraw=q('nodraw',0),fpsT=performance.now(),fpsN=0;const hud=document.getElementById('hud');
 let paused=false;function frame(){if(!nodraw&&!paused){if(q('tour',0))tourView();run(SPF,true);fpsN++;if(fpsN%15===0)readStats(SPF);const t=performance.now();if(t-fpsT>1000){const sps=fpsN*SPF*1000/(t-fpsT);fpsN=0;fpsT=t;
  hud.textContent=P.pps>.5?`${(N/1000).toFixed(0)} mil partículas · ${sps.toFixed(0)} passos/s · passo ${step}\nautopropelido (PPS): r=${P.ppsR.toFixed(2)} (paper 5, escala ρ=${P.ppsRho}) · α=${P.ppsAdeg}° β=${P.ppsBdeg}° v=${P.ppsV.toFixed(3)}\nespaço = nova semente · arraste/pinça · h esconde`:`${(N/1000).toFixed(0)} mil partículas · ${sps.toFixed(0)} passos/s\n${LAB.pure?'particle life puro · ':''}${P.vtP>.5?'perfis assimétricos ':''}${P.vtD>.5?'· atrasos '+JSON.stringify(WORLD.dly):''}\nmundo ${WORLD.seed} · ${WORLD.K} espécies (${WORLD.cells} fazem célula, ${WORLD.movers} nadam)\ncomida ${WORLD.food} · espécies ${WORLD.layout} · corrente ${P.flow.toFixed(2)}\n${stats.cel} células · ${stats.mem} partículas em células\nespaço ou botão = mundo novo · arraste/pinça · h esconde`}}requestAnimationFrame(frame)}
