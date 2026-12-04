@@ -304,10 +304,20 @@ recB.onclick=()=>{
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);
   a.download='vida-lab-pps.webm';a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href),60000);
-  // sobe o vídeo para devolver o link (catbox)
+  // sobe o vídeo para devolver o link (tmpfiles, com catbox de reserva)
   const up=document.getElementById('uplink');if(up)up.textContent='ENVIANDO VÍDEO…';
-  const fd=new FormData();fd.append('reqtype','fileupload');fd.append('fileToUpload',blob,'vida-lab-pps.webm');
-  fetch('https://catbox.moe/user/api.php',{method:'POST',body:fd}).then(r=>r.text()).then(t=>{if(up)up.textContent='LINK: '+t;}).catch(e=>{if(up)up.textContent='UPLOAD FALHOU: '+e.message;});
+  const fd1=new FormData();fd1.append('file',blob,'vida-lab-pps.webm');
+  fetch('https://tmpfiles.org/api/v1/upload',{method:'POST',body:fd1}).then(r=>r.json()).then(j=>{
+    const u=j&&j.data&&j.data.url;
+    if(u){if(up)up.textContent='LINK: '+u;}
+    else{
+      const fd2=new FormData();fd2.append('reqtype','fileupload');fd2.append('fileToUpload',blob,'vida-lab-pps.webm');
+      fetch('https://catbox.moe/user/api.php',{method:'POST',body:fd2}).then(r=>r.text()).then(t=>{if(up)up.textContent='LINK: '+t;}).catch(e=>{if(up)up.textContent='UPLOAD FALHOU: '+e.message;});
+    }
+  }).catch(e=>{
+    const fd2=new FormData();fd2.append('reqtype','fileupload');fd2.append('fileToUpload',blob,'vida-lab-pps.webm');
+    fetch('https://catbox.moe/user/api.php',{method:'POST',body:fd2}).then(r=>r.text()).then(t=>{if(up)up.textContent='LINK: '+t;}).catch(e2=>{if(up)up.textContent='UPLOAD FALHOU: '+e2.message;});
+  });
   document.body.classList.remove('hide');document.body.classList.remove('recording');
   recB.textContent='● gravar';rec=null;
  };
