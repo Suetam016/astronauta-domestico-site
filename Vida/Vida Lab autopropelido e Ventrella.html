@@ -2320,6 +2320,9 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
       if (!window.Mp4Muxer) throw new Error("mp4-muxer não carregou");
       const cv = document.getElementById("cv");
       const W = cv.width & ~1, H = cv.height & ~1; // H.264 exige dimensões pares
+      // nível AVC: 5.0 (avc1.640032) só aceita até 5.652.480 pixels; 4K (8.294.400)
+      // precisa do nível 5.1 (avc1.640033)
+      const CODEC = (W * H > 5652480) ? "avc1.640033" : "avc1.640032";
       // bitrate automático: ~12 Mbps em 1080x1920, ~45 Mbps em 2160x3840 (4K)
       const BR = BR_MBPS ? BR_MBPS * 1e6 : Math.round(12e6 * (W * H) / (1080 * 1920));
       hud.textContent = `renderizando ${W}x${H} · ${TOTAL} quadros (${FPS}fps, ${DUR}s) · ${(BR / 1e6).toFixed(0)} Mbps…`;
@@ -2345,7 +2348,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
           error: (e) => { addErr = addErr || e; },
         });
         e.configure({
-          codec: "avc1.640032", width: W, height: H,
+          codec: CODEC, width: W, height: H,
           bitrate: BR, framerate: FPS,
           hardwareAcceleration: pref,
         });
