@@ -2400,21 +2400,45 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
       const aEl = document.createElement("a");
       aEl.href = url; aEl.download = "feito-pra-durar-render.mp4"; aEl.click();
       hud.textContent = `pronto! ${(blob.size / 1048576).toFixed(1)} MB · baixando mp4…`;
-      window.__renderResult = { bytes: blob.size, done: true };
-      // tenta subir no tmpfiles.org e mostrar o link
+      window.__renderResult = { bytes: blob.size, done: true, blob };
+      // upload do mp4: catbox primeiro (aceita até 200 MB — o tmpfiles
+      // só aceita 100 MB e o 4K tem ~123 MB), tmpfiles como reserva.
+      // Cada tentativa tem timeout para não travar para sempre, e o
+      // erro aparece no HUD em vez de falhar em silêncio.
+      const showLink = (link) => {
+        const up = document.getElementById("uplink");
+        if (up) up.textContent = link;
+        window.__renderResult.link = link;
+        hud.textContent += `\nlink: ${link}`;
+      };
+      const postFile = async (url, fd, ms) => {
+        const ctl = new AbortController();
+        const to = setTimeout(() => ctl.abort(), ms);
+        try { return await fetch(url, { method: "POST", body: fd, signal: ctl.signal }); }
+        finally { clearTimeout(to); }
+      };
+      let link = null, lastErr = "";
       try {
-        const fd = new FormData();
-        fd.append("file", blob, "feito-pra-durar-render.mp4");
-        const r = await fetch("https://tmpfiles.org/api/v1/upload", { method: "POST", body: fd });
-        const j = await r.json();
-        const link = j?.data?.url;
-        if (link) {
-          const up = document.getElementById("uplink");
-          if (up) up.textContent = link;
-          window.__renderResult.link = link;
-          hud.textContent += `\nlink: ${link}`;
-        }
-      } catch (e) { hud.textContent += "\n(upload automático falhou — o mp4 já baixou)"; }
+        const fdC = new FormData();
+        fdC.append("reqtype", "fileupload");
+        fdC.append("fileToUpload", blob, "feito-pra-durar-render.mp4");
+        const rC = await postFile("https://catbox.moe/user/api.php", fdC, 600000);
+        const tC = (await rC.text()).trim();
+        if (rC.ok && /^https:\/\/files\.catbox\.moe\//.test(tC)) link = tC;
+        else lastErr = "catbox: " + (tC.slice(0, 120) || ("HTTP " + rC.status));
+      } catch (e) { lastErr = "catbox: " + (e && e.name === "AbortError" ? "timeout 10min" : (e && e.message || e)); }
+      if (!link) {
+        try {
+          const fd = new FormData();
+          fd.append("file", blob, "feito-pra-durar-render.mp4");
+          const r = await postFile("https://tmpfiles.org/api/v1/upload", fd, 300000);
+          const j = await r.json().catch(() => null);
+          if (j?.data?.url) link = j.data.url;
+          else lastErr += " | tmpfiles: " + ((j && j.error) || ("HTTP " + r.status));
+        } catch (e) { lastErr += " | tmpfiles: " + (e && e.name === "AbortError" ? "timeout 5min" : (e && e.message || e)); }
+      }
+      if (link) showLink(link);
+      else hud.textContent += "\n(upload automático falhou — o mp4 já baixou) " + lastErr;
     } catch (e) {
       hud.textContent = "render falhou: " + (e && e.message || e);
       window.__renderResult = { done: false, error: String(e && e.message || e) };
