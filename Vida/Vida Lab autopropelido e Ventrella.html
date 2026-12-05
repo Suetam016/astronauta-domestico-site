@@ -2276,6 +2276,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
   const DUR = +Q.get("dur") || 117.48;
   const SEED = +Q.get("seed") || 1;
   const STEPS = +Q.get("steps") || 3;
+  const BR_MBPS = +Q.get("br") || 0; // bitrate em Mbps; 0 = automático pela resolução
   const TOTAL = Math.round(DUR * FPS);
   const DUR_US = Math.round(1e6 / FPS);
 
@@ -2319,7 +2320,9 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
       if (!window.Mp4Muxer) throw new Error("mp4-muxer não carregou");
       const cv = document.getElementById("cv");
       const W = cv.width & ~1, H = cv.height & ~1; // H.264 exige dimensões pares
-      hud.textContent = `renderizando ${W}x${H} · ${TOTAL} quadros (${FPS}fps, ${DUR}s)…`;
+      // bitrate automático: ~12 Mbps em 1080x1920, ~45 Mbps em 2160x3840 (4K)
+      const BR = BR_MBPS ? BR_MBPS * 1e6 : Math.round(12e6 * (W * H) / (1080 * 1920));
+      hud.textContent = `renderizando ${W}x${H} · ${TOTAL} quadros (${FPS}fps, ${DUR}s) · ${(BR / 1e6).toFixed(0)} Mbps…`;
       __lab.setMode("pps");
       __lab.initPPS(SEED);
       const muxer = new Mp4Muxer.Muxer({
@@ -2343,7 +2346,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
         });
         e.configure({
           codec: "avc1.640032", width: W, height: H,
-          bitrate: 12_000_000, framerate: FPS,
+          bitrate: BR, framerate: FPS,
           hardwareAcceleration: pref,
         });
         return e;
