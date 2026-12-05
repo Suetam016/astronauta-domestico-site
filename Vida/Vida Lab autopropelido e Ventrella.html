@@ -2269,7 +2269,8 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
 // A página pausa o loop ao vivo, avança a simulação quadro a quadro com os
 // parâmetros/câmera da coreografia abaixo, captura cada quadro via snap(),
 // codifica com VideoEncoder (hardware quando houver) e baixa um MP4.
-// No fim, tenta subir o MP4 no tmpfiles.org e mostra o link em #uplink.
+// No fim, sobe o MP4 em partes de 24 MB no tmpfiles.org e mostra os links
+// em #uplink (botão ↻ reenvia sem renderizar de novo).
 (function () {
   const Q = new URLSearchParams(location.search);
   const FPS = +Q.get("fps") || 30;
@@ -2308,6 +2309,59 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
   btn.style.cssText = "position:fixed;left:8px;top:8px;z-index:99;padding:8px 12px;font-size:15px";
   btn.onclick = () => startRender();
   document.body.appendChild(btn);
+
+  const upBtn = document.createElement("button");
+  upBtn.id = "reupB";
+  upBtn.textContent = "↻ reenviar upload";
+  upBtn.style.cssText = "position:fixed;left:8px;top:52px;z-index:99;padding:8px 12px;font-size:15px";
+  upBtn.disabled = true;
+  upBtn.onclick = () => { if (window.__retryUpload) window.__retryUpload(); };
+  document.body.appendChild(upBtn);
+
+  // Upload do MP4 em partes de 24 MB no tmpfiles.org (limite 100 MB por
+  // arquivo; o 4K tem ~123 MB). A divisão é por bytes, então a remontagem
+  // é exata. Cada parte tem até 3 tentativas. O nome leva .mp4 porque o
+  // tmpfiles rejeita (HTTP 422) arquivos sem extensão.
+  async function uploadParts(blob) {
+    window.__renderResult = window.__renderResult || {};
+    const postFile = async (url, fd, ms) => {
+      const ctl = new AbortController();
+      const to = setTimeout(() => ctl.abort(), ms);
+      try { return await fetch(url, { method: "POST", body: fd, signal: ctl.signal }); }
+      finally { clearTimeout(to); }
+    };
+    const CHUNK = 24 * 1024 * 1024;
+    const nParts = Math.ceil(blob.size / CHUNK);
+    const partLinks = [];
+    window.__renderResult.parts = partLinks;
+    const up = document.getElementById("uplink");
+    const showParts = () => { if (up) up.textContent = partLinks.join("\n"); };
+    let failed = null;
+    for (let i = 0; i < nParts; i++) {
+      const part = blob.slice(i * CHUNK, Math.min(blob.size, (i + 1) * CHUNK));
+      const name = `feito-pra-durar-4k.part${i}of${nParts}.mp4`;
+      let link = null, lastErr = "";
+      for (let att = 1; att <= 3 && !link; att++) {
+        try {
+          hud.textContent = `pronto! ${(blob.size / 1048576).toFixed(1)} MB · baixando mp4…\nsubindo parte ${i + 1}/${nParts} (tentativa ${att}/3)…`;
+          const fd = new FormData();
+          fd.append("file", part, name);
+          const r = await postFile("https://tmpfiles.org/api/v1/upload", fd, 300000);
+          const j = await r.json().catch(() => null);
+          if (j?.data?.url) link = j.data.url;
+          else lastErr = (j && j.error) || ("HTTP " + r.status);
+        } catch (e) { lastErr = (e && e.name === "AbortError") ? "timeout 5min" : (e && e.message || e); }
+      }
+      if (!link) { failed = `parte ${i + 1}/${nParts}: ${lastErr}`; break; }
+      partLinks.push(link);
+      window.__renderResult.link = partLinks.join("\n");
+      showParts();
+      hud.textContent = `pronto! ${(blob.size / 1048576).toFixed(1)} MB · baixando mp4…\nparte ${i + 1}/${nParts} enviada`;
+    }
+    if (failed) hud.textContent += `\n(upload automático falhou — o mp4 já baixou) ${failed}`;
+    else hud.textContent += `\nlinks das ${nParts} partes no rodapé`;
+    return failed ? null : partLinks;
+  }
 
   async function startRender() {
     if (window.__rendering) return;
@@ -2401,47 +2455,14 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
       aEl.href = url; aEl.download = "feito-pra-durar-render.mp4"; aEl.click();
       hud.textContent = `pronto! ${(blob.size / 1048576).toFixed(1)} MB · baixando mp4…`;
       window.__renderResult = { bytes: blob.size, done: true, blob };
-      // Upload em partes: o arquivo 4K (~123 MB) é grande demais para
-      // o tmpfiles (limite 100 MB) e o catbox falha com "Failed to fetch"
-      // neste navegador. Partes de 24 MB sobem uma a uma no tmpfiles
-      // (host que já funcionou para takes de 15–45 MB) e eu junto tudo
-      // depois — a divisão é por bytes, então a remontagem é exata.
-      const postFile = async (url, fd, ms) => {
-        const ctl = new AbortController();
-        const to = setTimeout(() => ctl.abort(), ms);
-        try { return await fetch(url, { method: "POST", body: fd, signal: ctl.signal }); }
-        finally { clearTimeout(to); }
+      window.__retryUpload = async () => {
+        if (window.__rendering) return;
+        upBtn.disabled = true;
+        try { await uploadParts(window.__renderResult.blob); }
+        finally { upBtn.disabled = false; }
       };
-      const CHUNK = 24 * 1024 * 1024;
-      const nParts = Math.ceil(blob.size / CHUNK);
-      const partLinks = [];
-      window.__renderResult.parts = partLinks;
-      const up = document.getElementById("uplink");
-      const showParts = () => { if (up) up.textContent = partLinks.join("\n"); };
-      let failed = null;
-      for (let i = 0; i < nParts; i++) {
-        const part = blob.slice(i * CHUNK, Math.min(blob.size, (i + 1) * CHUNK));
-        const name = `feito-pra-durar-4k.part${i}of${nParts}`;
-        let link = null, lastErr = "";
-        for (let att = 1; att <= 3 && !link; att++) {
-          try {
-            hud.textContent = `pronto! ${(blob.size / 1048576).toFixed(1)} MB · baixando mp4…\nsubindo parte ${i + 1}/${nParts} (tentativa ${att}/3)…`;
-            const fd = new FormData();
-            fd.append("file", part, name);
-            const r = await postFile("https://tmpfiles.org/api/v1/upload", fd, 300000);
-            const j = await r.json().catch(() => null);
-            if (j?.data?.url) link = j.data.url;
-            else lastErr = (j && j.error) || ("HTTP " + r.status);
-          } catch (e) { lastErr = (e && e.name === "AbortError") ? "timeout 5min" : (e && e.message || e); }
-        }
-        if (!link) { failed = `parte ${i + 1}/${nParts}: ${lastErr}`; break; }
-        partLinks.push(link);
-        window.__renderResult.link = partLinks.join("\n");
-        showParts();
-        hud.textContent = `pronto! ${(blob.size / 1048576).toFixed(1)} MB · baixando mp4…\nparte ${i + 1}/${nParts} enviada`;
-      }
-      if (failed) hud.textContent += `\n(upload automático falhou — o mp4 já baixou) ${failed}`;
-      else hud.textContent += `\nlinks das ${nParts} partes no rodapé`;
+      upBtn.disabled = false;
+      await uploadParts(blob);
     } catch (e) {
       hud.textContent = "render falhou: " + (e && e.message || e);
       window.__renderResult = { done: false, error: String(e && e.message || e) };
