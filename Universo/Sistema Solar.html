@@ -11,18 +11,20 @@ body.recording #rec{display:none}
 <button id="rec">● gravar</button><div id="uplink"></div>
 <script>
 "use strict";
-// ---- Sistema Solar (Ver o céu — breakdown, corte 71–101s da música, 30s — v5) ----
+// ---- Sistema Solar (Ver o céu — breakdown, corte 63–101s da música, 38s — v6) ----
 // Cena 2D determinística: tudo é função pura do tempo t (segundos do corte)
 // + uma semente fixa. Não há estado que avance por quadro, então o render
 // offline quadro a quadro é exato. Sem texto nem legendas na cena — as
 // legendas são queimadas depois, na edição. Sem giro nem mudança de cor em
-// pós: todo movimento vem da simulação e da câmera. v5: o corte começa no
-// "Ver o céu." (o que era 8s no v4), então a subida da câmera é a ABERTURA
-// (0–2s); os flares foram para 10s e 20.5s; a cauda (22–30s, o trecho
-// experimental do fim da música) tem mergulho lento para o sol + espiral
-// convergindo de volta.
-// Uso ao vivo: abrir a página e apertar ● gravar (30s).
-// Uso render: ?render=1&dur=30&fps=30&seed=7&res=2 (ou o wrapper
+// pós: todo movimento vem da simulação e da câmera. v6: volta a começar no
+// "Quis ir lá ver" (como o v4) e mantém a cauda até o fim da música (como
+// o v5); a câmera nunca para (push-in contínuo na abertura, subida rápida
+// aos 8–10s, enquadramentos diferentes entre os picos, mergulho na cauda);
+// os planetas agora são os do Universo Vivo — esferas com textura
+// (rocha/gasoso/oceano/lava/gelo), terminador dia/noite, atmosfera e anéis
+// detalhados — em vez dos discos chapados do v4/v5.
+// Uso ao vivo: abrir a página e apertar ● gravar (38s).
+// Uso render: ?render=1&dur=38&fps=30&seed=7&res=2 (ou o wrapper
 // render-sistema-solar-1080.html, que dá viewport retrato 540x960 com
 // res=2 -> canvas 1080x1920).
 const Q = new URLSearchParams(location.search);
@@ -34,6 +36,32 @@ const TAU = Math.PI * 2;
 function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 const rnd = mulberry32(SEED);
 const gauss = (t, c, s) => Math.exp(-(((t - c) / s) ** 2) / 2);
+// ---------- ruído de valor 2D com semente (texturas dos planetas) ----------
+// fbm determinístico, portado da ideia do Universo Vivo (que gera as
+// superfícies com fbm no shader): rocha tem continentes, gasoso tem bandas
+// + tempestade, oceano tem continentes + nuvens, lava tem rachaduras
+// emissivas, gelo tem crateras. Tudo é gerado uma vez, no carregamento.
+function hash2(ix, iy, seed) {
+  let h = (ix * 374761393 + iy * 668265263 + seed * 974634211) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h = h ^ (h >>> 16);
+  return (h >>> 0) / 4294967296;
+}
+function vnoise(x, y, seed) {
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const fx = x - ix, fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+  const a = hash2(ix, iy, seed), b = hash2(ix + 1, iy, seed);
+  const c = hash2(ix, iy + 1, seed), d = hash2(ix + 1, iy + 1, seed);
+  return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+}
+function fbm2(x, y, seed) {
+  return 0.5 * vnoise(x, y, seed) + 0.25 * vnoise(x * 2.03 + 11.7, y * 2.03 + 5.3, seed)
+    + 0.125 * vnoise(x * 4.1 + 3.1, y * 4.1 + 7.7, seed) + 0.0625 * vnoise(x * 8.3 + 9.1, y * 8.3 + 2.9, seed);
+}
+const sstep = (a, b, x) => { const u = Math.max(0, Math.min(1, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
+const hexRgb = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+const mix3 = (a, b, u) => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
 
 const cv = document.getElementById("c");
 const ctx = cv.getContext("2d");
@@ -73,37 +101,68 @@ for (let i = 0; i < 5200; i++) {
     // jitter radial: engrossa o braço para a espiral ler como densa, não
     // como uma linha pontilhada fina
     jr: (rnd() - 0.5) * 70,
-    // rotação diferencial: dentro RÁPIDO (~0.9 rad/s), fora lento (~0.25 rad/s)
-    w: 0.9 - 0.65 * (r0 - 40) / 580,
+    // rotação diferencial: dentro RÁPIDO (~1.3 rad/s), fora lento (~0.35 rad/s)
+    // v6: mais rápida que no v4/v5 (0.9) — a espiral tem que se mexer de
+    // verdade, não só girar devagar.
+    w: 1.3 - 0.95 * (r0 - 40) / 580,
     s: 2.0 + rnd() * 3.2, ph: rnd() * TAU, c: ARM_COLORS[arm],
   });
 }
 
-// ---------- planetas ----------
-// Velocidade angular cai com o raio (Kepler): a órbita externa (1060px)
-// completa ~1/4 de volta em 20s.
-const W5 = (Math.PI / 2) / 20;
+// ---------- warp de tempo da espiral (gira no ritmo da música) ----------
+// A rotação da espiral usa um tempo "esticado": o multiplicador é 1 no
+// geral e sobe nos picos (18s e 28s) e na subida (9s), então a espiral
+// acelera junto com a energia da música. tau(t) é a integral do
+// multiplicador, pré-calculada numa tabela (a cena continua sendo função
+// pura de t).
+const WARP_N = 38 * 60;
+const WARP = new Float32Array(WARP_N + 1);
+{
+  let acc = 0;
+  for (let i = 0; i <= WARP_N; i++) {
+    const t = i / 60;
+    WARP[i] = acc;
+    const m = 1 + 0.55 * gauss(t, 18, 2.5) + 0.55 * gauss(t, 28, 2.5) + 0.35 * gauss(t, 9, 1.2);
+    acc += m / 60;
+  }
+}
+function warp(t) {
+  const x = Math.max(0, Math.min(WARP_N, t * 60));
+  const i = Math.floor(x), f = x - i;
+  return WARP[i] + (WARP[Math.min(i + 1, WARP_N)] - WARP[i]) * f;
+}
+
+// ---------- planetas (os do Universo Vivo, não os discos do v4/v5) ----------
+// Tipos do Universo Vivo (syBody): 0 rocha, 1 gasoso, 2 oceano, 3 lava,
+// 4 gelo — cada um com superfície gerada por fbm (continentes, bandas +
+// tempestade, nuvens, rachaduras emissivas, crateras), lado iluminado e
+// lado escuro (terminador), brilho de atmosfera no limbo e anéis com
+// bandas e divisão. As cores e o layout são os mesmos do v5, só a
+// renderização mudou. Velocidade angular cai com o raio (Kepler); v6 um
+// pouco mais rápida que no v5 para os planetas viajarem visivelmente.
+// A órbita externa (1060px) completa ~1/3 de volta em 20s.
+const W5 = (Math.PI / 2) / 16;
 const OMEGA = (r) => W5 * Math.pow(1060 / r, 1.5);
+// type, c0/c1/c2 (paleta do Universo Vivo), fq (frequência do fbm),
+// spin (rad/s, rotação da superfície), tilt (inclinação do eixo, rad),
+// atm (cor da atmosfera), ring (anéis: raios em unidades do raio do planeta)
 const PLANETS = [
-  // a0 escolhido para que cada planeta varra só a faixa segura durante a
-  // abertura (t<2s, close-up): perto do eixo horizontal, longe do quadro —
-  // a meia-largura visível com zoom 1.6 é 337px, e o planeta varre ω*2 rad
-  // em 2s, então o a0 centra a varredura na zona segura (|cos θ| grande).
-  { r: 620, size: 44, color: "#2dd4bf", a0: -0.70 },           // teal
-  { r: 780, size: 36, color: "#ff5c8a", a0: 2.64, ring: true }, // rosa, com anel
-  { r: 920, size: 56, color: "#a8d8ff", a0: -0.39 },           // azul pálido
-  { r: 1060, size: 32, color: "#ffe9b8", a0: 2.83 },           // creme
+  { r: 620, size: 44, type: 2, c0: "#0a2e80", c1: "#4d8a38", c2: "#66a8ff", a0: -0.70, spin: 0.55, tilt: 0.35, fq: 2.2, seed: 11, atm: [0.35, 0.6, 1.0] }, // oceano (teal)
+  { r: 780, size: 36, type: 1, c0: "#b85c7a", c1: "#e8a8b8", c2: "#f2d8a0", a0: 2.64, spin: 0.9, tilt: 0.42, fq: 7, seed: 23, atm: [0.9, 0.6, 0.65], ring: { ri: 1.35, ro: 2.35, fr: 42, sd: 7.3, c0: [0.85, 0.75, 0.58], c1: [0.55, 0.45, 0.35] } }, // gasoso rosa, com anel
+  { r: 920, size: 56, type: 4, c0: "#5a78a8", c1: "#a8c8e8", c2: "#e8f2ff", a0: -0.39, spin: 0.4, tilt: 0.2, fq: 2.6, seed: 37, atm: [0.6, 0.75, 1.0] }, // gelo (azul pálido)
+  { r: 1060, size: 32, type: 0, c0: "#6e5232", c1: "#c8a068", c2: "#8a7a68", a0: 2.83, spin: 0.5, tilt: 0.28, fq: 2.0, seed: 51, atm: [0.4, 0.35, 0.3] }, // rocha (creme)
 ];
 // Planeta 1 (o mais interno, laranja): órbita excêntrica tipo cometa, com o
 // sol num dos focos — semi-eixo 480px, excentricidade 0.625. O periélio fica
 // a 180px do centro do sol (70px de raio do sol + ~90px de vão + ~20px do
-// planeta) e cai aos 20.5s, no segundo flare. O movimento médio (n=0.15
-// rad/s) foi escolhido para que o periélio anterior caia antes do corte:
-// na abertura (t<2s) o planeta fica do lado direito, a ~780px do centro
-// (perto do afélio), fora do quadro no close-up — e aparece na borda
+// planeta) e cai aos 28s, no segundo flare (pico final). O movimento médio
+// (n=0.15 rad/s) foi escolhido para que o periélio anterior caia antes do
+// corte: na abertura (t<8s) o planeta fica do lado direito, a ~780px do
+// centro (perto do afélio), fora do quadro no close-up — e aparece na borda
 // direita durante a subida da câmera. Perto do sol ele dispara (2ª lei de
-// Kepler): passa voando no flare.
-const P1 = { a: 480, e: 0.625, n: 0.15, tPeri: 20.5, thPeri: Math.PI };
+// Kepler): passa voando no flare. Tipo lava (Universo Vivo): rachaduras
+// emissivas que pulsam.
+const P1 = { a: 480, e: 0.625, n: 0.15, tPeri: 28, thPeri: Math.PI, size: 28, type: 3, c0: "#120808", c1: "#ff4808", c2: "#ff8033", spin: 0.7, tilt: 0.15, fq: 2.4, seed: 67, atm: [1.0, 0.35, 0.1] };
 function keplerE(M, e) { let E = M; for (let i = 0; i < 6; i++) E -= (E - e * Math.sin(E) - M) / (1 - e * Math.cos(E)); return E; }
 function planet1(t) {
   let M = P1.n * (t - P1.tPeri);
@@ -124,39 +183,212 @@ function planetPos(t) {
 }
 
 // ---------- sol: brilho com os dois flares ----------
-// 1 normal; pico 2.2 aos 10s; pico 3.0 aos 20.5s; brilho suave 1.5 aos
-// 29.2s, no fragmento final ("Incrivelmente seco..."), para o quadro de
+// 1 normal; pico 2.2 aos 18s; pico 3.0 aos 28s; brilho suave 1.5 aos
+// 37.2s, no fragmento final ("Incrivelmente seco..."), para o quadro de
 // fechamento aquecer sem explodir.
-function flare(t) { return 1 + 1.2 * gauss(t, 10, 0.9) + 2.0 * gauss(t, 20.5, 1.2) + 0.5 * gauss(t, 29.2, 0.8); }
+function flare(t) { return 1 + 1.2 * gauss(t, 18, 0.9) + 2.0 * gauss(t, 28, 1.2) + 0.5 * gauss(t, 37.2, 0.8); }
 
-// ---------- câmera ----------
-// 0–2s: ABERTURA — close-up da espiral (zoom 1.6, centro no sol) e subida
-// rápida e suave (ease-out cúbico) até 0.55, revelando o sistema solar no
-// "Ver o céu.". 2–20s: segura no plano aberto. 20–30s: mergulho lento em
-// direção ao sol (a cauda experimental): zoom 0.55 -> 1.15 e o centro desce
-// de 960 para 830, fechando no sol com a espiral apertada ao redor dele.
-// Com zoom 0.55 a meia-largura visível é ~980px, então as órbitas cabem.
+// ---------- câmera (v6: nunca para) ----------
+// O v5 segurava um plano aberto por 18s — o Matheus sentiu o clipe
+// estático. Agora a câmera é uma sequência de keyframes (t, zoom, cx, cy)
+// interpolados com smoothstep, sem nenhum trecho travado:
+// 0–8s push-in contínuo na espiral (a abertura respira e deriva);
+// 8–10s subida rápida revelando o sistema solar no "Ver o céu.";
+// 10–28s enquadramentos diferentes entre os picos (deriva para o lado do
+// periélio, aproxima aos 22s, recua e recentra aos 26s); 28–30s pico
+// final no periélio; 30–38s mergulho lento para o sol (a cauda).
+const CAM_KEYS = [
+  [0, 1.35, 540, 800], [4, 1.55, 562, 782], [8, 1.62, 540, 800],
+  [10, 0.55, 540, 960], [14, 0.57, 580, 945], [18, 0.66, 500, 905],
+  [22, 0.78, 462, 862], [26, 0.64, 520, 945], [28, 0.70, 470, 872],
+  [30, 0.60, 540, 960], [34, 0.85, 540, 895], [38, 1.15, 540, 830],
+];
 function camera(t) {
-  if (t < 0.2) return { z: 1.6, cy: 800 };
-  if (t < 2) { const u = (t - 0.2) / 1.8, e = 1 - Math.pow(1 - u, 3); return { z: 1.6 + (0.55 - 1.6) * e, cy: 800 + (960 - 800) * e }; }
-  if (t < 20) return { z: 0.55, cy: 960 };
-  const u = (t - 20) / 10, e = u * u * (3 - 2 * u);
-  return { z: 0.55 + (1.15 - 0.55) * e, cy: 960 + (830 - 960) * e };
+  const K = CAM_KEYS;
+  if (t <= K[0][0]) return { z: K[0][1], cx: K[0][2], cy: K[0][3] };
+  for (let i = 0; i < K.length - 1; i++) {
+    const a = K[i], b = K[i + 1];
+    if (t <= b[0]) {
+      const u = (t - a[0]) / (b[0] - a[0]);
+      const e = u * u * (3 - 2 * u);
+      return { z: a[1] + (b[1] - a[1]) * e, cx: a[2] + (b[2] - a[2]) * e, cy: a[3] + (b[3] - a[3]) * e };
+    }
+  }
+  const L = K[K.length - 1];
+  return { z: L[1], cx: L[2], cy: L[3] };
 }
 
-function drawPlanet(x, y, p) {
-  if (p.ring) {
-    ctx.save(); ctx.translate(x, y); ctx.rotate(-0.35);
-    ctx.strokeStyle = "rgba(255,240,200,0.85)"; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.ellipse(0, 0, p.size * 2.2, p.size * 0.7, 0, 0, TAU); ctx.stroke();
-    ctx.restore();
+// ---------- planetas no estilo do Universo Vivo ----------
+// A textura de cada planeta é gerada uma vez (offscreen, 192x192) com o
+// fbm do Universo Vivo: rocha = continentes + calotas; gasoso = bandas +
+// tempestade; oceano = continentes + nuvens + calotas; lava = rachaduras
+// emissivas; gelo = crateras. Por quadro, a textura gira com o spin do
+// planeta (a superfície viaja — os planetas não ficam parados), o
+// terminador escurece o lado da noite e o limbo ganha o brilho da
+// atmosfera. Os anéis são desenhados em duas metades (atrás e na frente
+// do planeta), com bandas e divisão, como no syRing do Universo Vivo.
+const TEX = 192;
+function makePlanetTexture(p) {
+  const cv2 = document.createElement("canvas");
+  cv2.width = cv2.height = TEX;
+  const c2 = cv2.getContext("2d");
+  const img = c2.createImageData(TEX, TEX);
+  const d = img.data;
+  const c0 = hexRgb(p.c0), c1 = hexRgb(p.c1), c2c = hexRgb(p.c2);
+  const sd = p.seed;
+  for (let y = 0; y < TEX; y++) {
+    for (let x = 0; x < TEX; x++) {
+      const nx = (x - TEX / 2) / (TEX / 2), ny = (y - TEX / 2) / (TEX / 2);
+      const r2 = nx * nx + ny * ny;
+      const o = (y * TEX + x) * 4;
+      if (r2 > 1) { d[o + 3] = 0; continue; }
+      let col;
+      if (p.type === 0) { // rocha: continentes + calotas
+        const f = fbm2(nx * 1.8 + sd, ny * 1.8, sd);
+        const f2 = fbm2(nx * 7.2 + sd * 1.7, ny * 7.2, sd);
+        col = mix3(c0, c1, sstep(0.38, 0.64, f)).map((v) => v * (0.7 + 0.6 * f2));
+      } else if (p.type === 1) { // gasoso: bandas + tempestade (sem calotas)
+        const lat = ny;
+        const w = fbm2(nx * 2, ny * 2, lat * 5 + sd) - 0.5;
+        const b = 0.5 + 0.5 * Math.sin(lat * p.fq + w * 4);
+        col = mix3(c0, c1, b);
+        col = mix3(col, c2c, sstep(0.55, 0.85, fbm2(lat * 13, nx * 2, sd * 2)) * 0.55);
+      } else if (p.type === 2) { // oceano: continentes + nuvens + calotas
+        const f = fbm2(nx * 1.8 + sd, ny * 1.8, sd);
+        const m = sstep(0.5, 0.56, f);
+        col = mix3(c0, c1, m).map((v) => v * (0.8 + 0.4 * fbm2(nx * 9 + sd, ny * 9, sd)));
+        const cl = sstep(0.48, 0.78, fbm2(nx * 1.7 + sd * 2, ny * 1.7, sd));
+        col = mix3(col, [255, 255, 255], cl * 0.78);
+      } else if (p.type === 3) { // lava: rachaduras emissivas
+        const f = Math.abs(fbm2(nx * 2.4 + sd, ny * 2.4, sd) - 0.5);
+        const g = sstep(0.07, 0.0, f);
+        col = c0.map((v) => v * (0.7 + 0.6 * fbm2(nx * 7.2 + sd, ny * 7.2, sd)));
+        col = mix3(col, c1.map((v) => Math.min(255, v * 2.4)), g);
+      } else { // gelo: crateras
+        const f = fbm2(nx * 3 + sd, ny * 3, sd);
+        col = mix3(c0, c1, f).map((v) => v * (0.8 + 0.5 * fbm2(nx * 18 + sd, ny * 18, sd)));
+        const cr = sstep(0.55, 0.4, Math.abs(fbm2(nx * 2 + sd * 3, ny * 2, sd) - 0.5) * 2);
+        col = col.map((v) => v * (1 - 0.3 * cr));
+      }
+      d[o] = Math.max(0, Math.min(255, col[0]));
+      d[o + 1] = Math.max(0, Math.min(255, col[1]));
+      d[o + 2] = Math.max(0, Math.min(255, col[2]));
+      d[o + 3] = 255;
+    }
   }
-  const g = ctx.createRadialGradient(x - p.size * 0.3, y - p.size * 0.3, p.size * 0.1, x, y, p.size);
-  g.addColorStop(0, "#ffffff");
-  g.addColorStop(0.35, p.color);
-  g.addColorStop(1, "rgba(0,0,0,0.9)");
+  c2.putImageData(img, 0, 0);
+  return cv2;
+}
+const TEX_CACHE = new Map();
+function planetTexture(p) {
+  const k = p.seed + ":" + p.type;
+  if (!TEX_CACHE.has(k)) TEX_CACHE.set(k, makePlanetTexture(p));
+  return TEX_CACHE.get(k);
+}
+// Desenha um anel em bandas (metade traseira ou dianteira). rx/ry são os
+// raios da elipse; half 0 = metade de trás, 1 = metade da frente.
+function drawRingHalf(x, y, p, half, t) {
+  const R = p.size, rg = p.ring;
+  const tilt = -0.35;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(tilt);
+  // bandas com divisão (como o syRing: band = .5+.5*sin(r*fr+sd), com gaps)
+  const bands = [[1.4, 1.75, 0.75], [1.9, 2.3, 0.55]];
+  for (const [r0, r1, a] of bands) {
+    const mid = (r0 + r1) / 2 * R;
+    const wdt = (r1 - r0) * R;
+    ctx.strokeStyle = "rgba(216,192,148," + a + ")";
+    ctx.lineWidth = Math.max(2, wdt * 0.7);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, mid, mid * 0.32, 0, half === 0 ? Math.PI : 0, half === 0 ? TAU : Math.PI);
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(140,115,90," + (a * 0.6) + ")";
+    ctx.lineWidth = Math.max(1.5, wdt * 0.3);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, mid + wdt * 0.28, (mid + wdt * 0.28) * 0.32, 0, half === 0 ? Math.PI : 0, half === 0 ? TAU : Math.PI);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+function drawPlanet(x, y, p, t) {
+  const R = p.size;
+  // direção da luz: do planeta para o sol (em coordenadas do mundo)
+  const dx = CX - x, dy = SUN_Y - y;
+  const dl = Math.hypot(dx, dy) || 1;
+  const lx = dx / dl, ly = dy / dl;
+  const sunAng = Math.atan2(ly, lx);
+  // halo da atmosfera
+  const atm = p.atm;
+  let g = ctx.createRadialGradient(x, y, R * 0.9, x, y, R * 1.7);
+  g.addColorStop(0, "rgba(" + Math.round(atm[0] * 255) + "," + Math.round(atm[1] * 255) + "," + Math.round(atm[2] * 255) + ",0.30)");
+  g.addColorStop(1, "rgba(0,0,0,0)");
   ctx.fillStyle = g;
-  ctx.beginPath(); ctx.arc(x, y, p.size, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.arc(x, y, R * 1.7, 0, TAU); ctx.fill();
+  // metade traseira do anel (antes do disco)
+  if (p.ring) drawRingHalf(x, y, p, 0, t);
+  // disco com a textura girando (a superfície viaja com o spin)
+  const tex = planetTexture(p);
+  ctx.save();
+  ctx.beginPath(); ctx.arc(x, y, R, 0, TAU); ctx.clip();
+  ctx.translate(x, y);
+  if (p.type === 1) {
+    // gasoso: as bandas ficam alinhadas com o eixo (só a inclinação),
+    // e a tempestade atravessa o disco com o spin
+    ctx.rotate(p.tilt);
+    ctx.drawImage(tex, -R, -R, 2 * R, 2 * R);
+    const sp = p.spin * t + p.seed;
+    const cxp = Math.cos(sp);
+    if (cxp > 0.05) {
+      ctx.globalAlpha = Math.min(1, cxp * 1.4) * 0.9;
+      ctx.fillStyle = p.c2;
+      ctx.beginPath();
+      ctx.ellipse(cxp * R * 0.5, -R * 0.12, R * 0.22, R * 0.12, 0, 0, TAU);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  } else {
+    ctx.rotate(p.tilt + p.spin * t);
+    ctx.drawImage(tex, -R, -R, 2 * R, 2 * R);
+  }
+  // lava: o brilho das rachaduras pulsa com o tempo
+  if (p.type === 3) {
+    ctx.globalCompositeOperation = "lighter";
+    ctx.globalAlpha = 0.15 + 0.12 * Math.sin(TAU * 0.7 * t + p.seed);
+    ctx.fillStyle = "#ff6a20";
+    ctx.fillRect(-R, -R, 2 * R, 2 * R);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+  }
+  // calotas polares (rocha, oceano, gelo): ficam nos polos enquanto a
+  // superfície gira por baixo — como no Universo Vivo
+  if (p.type === 0 || p.type === 2 || p.type === 4) {
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "rgba(240,248,255,0.9)";
+    ctx.beginPath(); ctx.ellipse(0, -R * 0.92, R * 0.55, R * 0.22, 0, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(0, R * 0.92, R * 0.55, R * 0.22, 0, 0, TAU); ctx.fill();
+  }
+  // terminador dia/noite: gradiente ao longo da direção da luz
+  // (coordenadas locais — o contexto já está transladado para o planeta)
+  const tg = ctx.createLinearGradient(-lx * R, -ly * R, lx * R, ly * R);
+  tg.addColorStop(0, "rgba(2,2,14,0)");
+  tg.addColorStop(0.45, "rgba(2,2,14,0)");
+  tg.addColorStop(0.75, "rgba(2,2,14,0.55)");
+  tg.addColorStop(1, "rgba(2,2,14,0.88)");
+  ctx.fillStyle = tg;
+  ctx.fillRect(-R, -R, 2 * R, 2 * R);
+  ctx.restore();
+  // brilho do limbo no lado iluminado (atmosfera)
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  ctx.strokeStyle = "rgba(" + Math.round(atm[0] * 255) + "," + Math.round(atm[1] * 255) + "," + Math.round(atm[2] * 255) + ",0.55)";
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(x, y, R * 0.98, sunAng - 1.15, sunAng + 1.15);
+  ctx.stroke();
+  ctx.restore();
+  // metade dianteira do anel (depois do disco)
+  if (p.ring) drawRingHalf(x, y, p, 1, t);
 }
 
 // ---------- quadro ----------
@@ -181,24 +413,25 @@ function draw(t) {
   // câmera: o mundo gira em torno do sol (540, 800)
   const cam = camera(t), fl = flare(t);
   ctx.save();
-  ctx.translate(540, 960); ctx.scale(cam.z, cam.z); ctx.translate(-CX, -cam.cy);
+  ctx.translate(540, 960); ctx.scale(cam.z, cam.z); ctx.translate(-cam.cx, -cam.cy);
 
   // guias das órbitas (faint, só para ler o sistema solar)
   ctx.strokeStyle = "rgba(255,255,255,0.07)"; ctx.lineWidth = 1.5;
   for (const p of PLANETS) { ctx.beginPath(); ctx.arc(CX, SUN_Y, p.r, 0, TAU); ctx.stroke(); }
   ctx.beginPath(); ctx.ellipse(CX + 300, SUN_Y, 480, 375, 0, 0, TAU); ctx.stroke(); // órbita do planeta 1
 
-  // espiral: rotação diferencial + deriva lenta para fora + pulso ~2 Hz.
-  // Na cauda (t>20) a deriva inverte — as partículas convergem de volta
+  // espiral: rotação diferencial no tempo "esticado" (acelera nos picos)
+  // + deriva lenta para fora + pulso ~2 Hz.
+  // Na cauda (t>30) a deriva inverte — as partículas convergem de volta
   // para o sol — e a rotação acelera: a espiral "volta" numa forma nova,
-  // apertada ao redor do sol. Os pulsos de 23s e 26.5s marcam os dois
+  // apertada ao redor do sol. Os pulsos de 31s e 34.5s marcam os dois
   // estouros do trecho experimental (94s e 97s da música).
-  const drift = t <= 20 ? 8 * t : 160 - 14 * (t - 20);
-  const spinExtra = t <= 20 ? 0 : 0.35 * (t - 20) * (t - 20) / 10;
-  const pulse = 0.25 * gauss(t, 23, 0.5) + 0.3 * gauss(t, 26.5, 0.7);
+  const drift = t <= 30 ? 11 * t : 330 - 28 * (t - 30);
+  const spinExtra = t <= 30 ? 0 : 0.35 * (t - 30) * (t - 30) / 8;
+  const pulse = 0.25 * gauss(t, 31, 0.5) + 0.3 * gauss(t, 34.5, 0.7);
   ctx.globalCompositeOperation = "lighter";
   for (const pt of PARTS) {
-    const a = pt.a0 + pt.w * (t + spinExtra);
+    const a = pt.a0 + pt.w * (warp(t) + spinExtra);
     const r = 40 + (((pt.r0 - 40) + drift) % 580) + pt.jr;
     const x = CX + r * Math.cos(a), y = SUN_Y + r * Math.sin(a);
     const b = (0.55 + 0.45 * Math.sin(TAU * 2 * t + pt.ph) + pulse) * (1.15 - r / 1400);
@@ -223,39 +456,39 @@ function draw(t) {
   ctx.fillStyle = g;
   ctx.beginPath(); ctx.arc(CX, SUN_Y, sunR, 0, TAU); ctx.fill();
 
-  // planetas
+  // planetas (textura do Universo Vivo, girando com o spin)
   ctx.globalCompositeOperation = "source-over";
   for (const p of PLANETS) {
     const a = p.a0 + OMEGA(p.r) * t;
-    drawPlanet(CX + p.r * Math.cos(a), SUN_Y + p.r * Math.sin(a), p);
+    drawPlanet(CX + p.r * Math.cos(a), SUN_Y + p.r * Math.sin(a), p, t);
   }
   const p1 = planet1(t);
-  drawPlanet(p1.x, p1.y, { size: 28, color: "#ff9a3c" });
+  drawPlanet(p1.x, p1.y, P1, t);
 
   // anéis de choque dos flares (expandem a partir do sol e somem)
   ctx.globalCompositeOperation = "lighter";
-  if (t >= 9.5 && t <= 12.5) {
-    const u = (t - 9.5) / 3, R = 900 * u;
+  if (t >= 17.5 && t <= 20.5) {
+    const u = (t - 17.5) / 3, R = 900 * u;
     ctx.strokeStyle = "rgba(180,240,255," + (0.9 * (1 - u)) + ")"; ctx.lineWidth = 7;
     ctx.beginPath(); ctx.arc(CX, SUN_Y, R, 0, TAU); ctx.stroke();
     ctx.strokeStyle = "rgba(255,255,255," + (0.5 * (1 - u)) + ")"; ctx.lineWidth = 2.5;
     ctx.beginPath(); ctx.arc(CX, SUN_Y, R * 0.97, 0, TAU); ctx.stroke();
   }
-  if (t >= 19.5 && t <= 22) {
-    const u = (t - 19.5) / 2.5, R = 1100 * u;
+  if (t >= 27.5 && t <= 30) {
+    const u = (t - 27.5) / 2.5, R = 1100 * u;
     ctx.strokeStyle = "rgba(190,245,255," + (1.0 * (1 - 0.7 * u)) + ")"; ctx.lineWidth = 9;
     ctx.beginPath(); ctx.arc(CX, SUN_Y, R, 0, TAU); ctx.stroke();
     ctx.strokeStyle = "rgba(255,255,255," + (0.6 * (1 - 0.7 * u)) + ")"; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(CX, SUN_Y, R * 0.97, 0, TAU); ctx.stroke();
   }
   // anéis suaves da cauda experimental (pulsos de 94s e 97s da música)
-  if (t >= 23 && t <= 24.5) {
-    const u = (t - 23) / 1.5, R = 500 * u;
+  if (t >= 31 && t <= 32.5) {
+    const u = (t - 31) / 1.5, R = 500 * u;
     ctx.strokeStyle = "rgba(190,245,255," + (0.45 * (1 - u)) + ")"; ctx.lineWidth = 4;
     ctx.beginPath(); ctx.arc(CX, SUN_Y, R, 0, TAU); ctx.stroke();
   }
-  if (t >= 26.5 && t <= 28) {
-    const u = (t - 26.5) / 1.5, R = 600 * u;
+  if (t >= 34.5 && t <= 36) {
+    const u = (t - 34.5) / 1.5, R = 600 * u;
     ctx.strokeStyle = "rgba(190,245,255," + (0.45 * (1 - u)) + ")"; ctx.lineWidth = 4;
     ctx.beginPath(); ctx.arc(CX, SUN_Y, R, 0, TAU); ctx.stroke();
   }
@@ -319,8 +552,8 @@ recB.onclick = () => {
   mr.start(250);
   document.body.classList.add("hide");
   setTimeout(() => document.body.classList.add("recording"), 500);
-  recB.textContent = "■ gravando… para em 30s";
-  setTimeout(() => { if (rec) rec.stop(); }, 30000);
+  recB.textContent = "■ gravando… para em 38s";
+  setTimeout(() => { if (rec) rec.stop(); }, 38000);
 };
 </script>
 <script>
@@ -2232,7 +2465,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
 </script>
 <script>
 // ---- render offline Sistema Solar (programático, quadro a quadro, fora do tempo real) ----
-// Uso: abrir a página com ?render=1&dur=30&fps=30&seed=7&res=2
+// Uso: abrir a página com ?render=1&dur=38&fps=30&seed=7&res=2
 // (ou via o wrapper Universo/render-sistema-solar-1080.html, que dá viewport
 //  retrato 540x960 com res=2 -> canvas 1080x1920).
 // A cena é função pura do tempo, então basta chamar draw(t) para cada quadro,
