@@ -1,0 +1,9 @@
+<!doctype html><html><head><meta charset=utf8><title>Render 1080 — Sistema Solar (Ver o céu)</title>
+<style>html,body{margin:0;padding:0;background:#000;overflow:hidden}iframe{border:0;display:block;width:540px;height:960px}</style>
+</head><body>
+<!-- Contorno: a janela do navegador é paisagem, mas o render precisa de viewport
+     retrato 9:16. O iframe dá à página do Sistema Solar uma viewport de 540x960 e o
+     parâmetro res=2 multiplica o canvas para 1080x1920. ?render=1 dispara o render
+     offline quadro a quadro (30s, 30fps, semente 7) e baixa sistema-solar-render.mp4. -->
+<iframe src="Sistema%20Solar.html?render=1&amp;dur=30&amp;fps=30&amp;seed=7&amp;res=2" width="540" height="960"></iframe>
+</body></html>
