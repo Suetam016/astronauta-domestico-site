@@ -23,6 +23,10 @@ button{font:inherit;color:var(--fg);background:var(--chip);border:1px solid #fff
 button:hover{border-color:#ffffff66}button:focus-visible{outline:2px solid #7fb0ff;outline-offset:2px}
 button[aria-pressed=true]{background:#e9f0ff;color:#05060d;border-color:#e9f0ff}
 #err{position:fixed;left:12px;top:30%;right:12px;color:#ff8a8a;white-space:pre-wrap;font:11px monospace}
+.hide #bar,.hide .lab,.hide #div{display:none}
+#rec{position:fixed;left:12px;top:12px;background:#123a;color:#fff;border:1px solid #4a8;border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer;z-index:5}
+#uplink{position:fixed;left:12px;bottom:30px;z-index:99;color:#fff;background:#000c;padding:6px 10px;border-radius:6px;font:12px monospace;max-width:90vw;word-break:break-all}
+body.recording #rec{display:none}
 </style>
 <canvas id="c"></canvas>
 <div id="div"><div id="grip"></div></div>
@@ -36,6 +40,7 @@ button[aria-pressed=true]{background:#e9f0ff;color:#05060d;border-color:#e9f0ff}
   <button id="bV" type="button" aria-pressed="false">acelerar ×4</button>
 </div>
 <div id="err"></div>
+<button id="rec">● gravar</button><div id="uplink"></div>
 <script>
 /* Dois estudos da mesma cena: remanescente de supernova com aglomerado de estrelas no centro.
  * Mesma composição, mesma câmera, mesmo ciclo de 20 s (calma, supernova, onda de choque, nebulosa esfriando). */
@@ -198,7 +203,7 @@ gl.getExtension('EXT_color_buffer_float');
 function mkHA(){if(HA)gl.deleteTexture(HA);HW=Math.max(64,Math.floor(VW*RS));HH=Math.max(64,Math.floor(VH*RS));HA=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,HA);gl.texStorage2D(gl.TEXTURE_2D,Math.floor(Math.log2(Math.max(HW,HH)))+1,gl.RGBA16F,HW,HH);
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
  if(!HAF)HAF=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,HAF);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,HA,0);gl.bindFramebuffer(gl.FRAMEBUFFER,null)}
-function resize(){const d=Math.min(devicePixelRatio||1,2);const w=Math.max(2,Math.floor(innerWidth*d)),h=Math.max(2,Math.floor(innerHeight*d));if(w!==VW||h!==VH){VW=w;VH=h;cv.width=w;cv.height=h;mkHA()}}
+function resize(){const d=Math.min(devicePixelRatio||1,2)*(+Q.get('res')||1);const w=Math.max(2,Math.floor(innerWidth*d)),h=Math.max(2,Math.floor(innerHeight*d));if(w!==VW||h!==VH){VW=w;VH=h;cv.width=w;cv.height=h;mkHA()}}
 function setMode(m){mode=m;if(m==='A')split=1;else if(m==='B')split=0;else if(split<.04||split>.96)split=.5;
   for(const [id,k] of [['bA','A'],['bS','S'],['bB','B']])document.getElementById(id).setAttribute('aria-pressed',String(m===k));
   document.getElementById('div').style.display=m==='S'?'block':'none';
@@ -229,5 +234,52 @@ function frame(now){
   window.__fps=1/Math.max(dt,1e-3);if(dt>1/28&&sx>0)slow++;else slow=Math.max(0,slow-1);if(slow>40&&RS>.5&&!Q.get('rs')){RS-=.1;slow=0;mkHA()}requestAnimationFrame(frame)}
 try{resize();setMode(Q.get('m')||'S');if(Q.get('split'))split=+Q.get('split');place();requestAnimationFrame(frame)}catch(e){document.getElementById('err').textContent=e.message}
 </script>
+<script>
+// ---- gravação do canvas (botão ● gravar) ----
+let rec=null,recChunks=[];
+const recB=document.getElementById('rec');
+const recErr=m=>{const up=document.getElementById('uplink');if(up)up.textContent=m;};
+recB.onclick=()=>{
+ if(rec){rec.stop();return}
+ try{tNow=4;flash=-1;}catch(e){} // ciclo recomeça: supernova aos 16s e aos 36s da gravação
+
+ let stream;
+ try{stream=document.getElementById('c').captureStream(30)}catch(e){recErr('Não consegui capturar o canvas: '+e.message);return}
+ const types=['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'];
+ let mr=null;
+ for(const t of types){try{mr=new MediaRecorder(stream,{mimeType:t,videoBitsPerSecond:8000000});break}catch(e){}}
+ if(!mr){try{mr=new MediaRecorder(stream)}catch(e){recErr('MediaRecorder indisponível: '+e.message);return}}
+ rec=mr;recChunks=[];
+ mr.ondataavailable=e=>{if(e.data&&e.data.size)recChunks.push(e.data)};
+ mr.onstop=()=>{
+  const blob=new Blob(recChunks,{type:'video/webm'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);
+  a.download='estudos-universo.webm';a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  // sobe o vídeo para devolver o link (tmpfiles, com catbox de reserva)
+  const up=document.getElementById('uplink');if(up)up.textContent='ENVIANDO VÍDEO…';
+  const fd1=new FormData();fd1.append('file',blob,'estudos-universo.webm');
+  fetch('https://tmpfiles.org/api/v1/upload',{method:'POST',body:fd1}).then(r=>r.json()).then(j=>{
+    const u=j&&j.data&&j.data.url;
+    if(u){if(up)up.textContent='LINK: '+u;}
+    else{
+      const fd2=new FormData();fd2.append('reqtype','fileupload');fd2.append('fileToUpload',blob,'estudos-universo.webm');
+      fetch('https://catbox.moe/user/api.php',{method:'POST',body:fd2}).then(r=>r.text()).then(t=>{if(up)up.textContent='LINK: '+t;}).catch(e=>{if(up)up.textContent='UPLOAD FALHOU: '+e.message;});
+    }
+  }).catch(e=>{
+    const fd2=new FormData();fd2.append('reqtype','fileupload');fd2.append('fileToUpload',blob,'estudos-universo.webm');
+    fetch('https://catbox.moe/user/api.php',{method:'POST',body:fd2}).then(r=>r.text()).then(t=>{if(up)up.textContent='LINK: '+t;}).catch(e2=>{if(up)up.textContent='UPLOAD FALHOU: '+e2.message;});
+  });
+  document.body.classList.remove('hide');document.body.classList.remove('recording');
+  recB.textContent='● gravar';rec=null;
+ };
+ mr.start(250);
+ document.body.classList.add('hide');
+ setTimeout(()=>document.body.classList.add('recording'),500);
+ recB.textContent='■ gravando… para em 39s';
+ setTimeout(()=>{if(rec)rec.stop()},39000);
+};
+</script>
+
 
 </body></html>

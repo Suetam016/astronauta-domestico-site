@@ -1,0 +1,19 @@
+<!doctype html><html><head><meta charset=utf8><title>Gravar 1080 — Estudos Visuais do Universo (Ver o céu)</title>
+<style>html,body{margin:0;padding:0;background:#000;overflow:hidden}iframe{border:0;display:block;width:540px;height:960px}#recProxy{position:fixed;left:8px;top:8px;z-index:10;background:#123a;color:#fff;border:1px solid #4a8;border-radius:8px;padding:8px 12px;font:14px sans-serif;cursor:pointer}</style>
+</head><body>
+<!-- Contorno: a janela do navegador é paisagem, mas a gravação precisa de viewport
+     retrato 9:16. O iframe dá à página Estudos Visuais uma viewport de 540x960 e o
+     parâmetro res=2 multiplica o canvas para 1080x1920. ?m=B é o modo estilizado
+     (espiral densa sobre mar de estrelas); ?t0=4 deixa o ciclo de 20s pronto para
+     explodir aos 16s — o botão ● gravar reinicia o ciclo no clique, então a
+     supernova cai aos 16s (frase "Ver o céu") e aos 36s (pico final). -->
+<iframe id="f" src="Estudos%20Visuais%20do%20Universo.html?m=B&amp;t0=4&amp;res=2" width="540" height="960"></iframe>
+<button id="recProxy">● gravar (39s)</button>
+<script>
+// O botão de gravar mora dentro do iframe (mesma origem); este botão só repassa o clique.
+document.getElementById('recProxy').onclick=()=>{
+  try{const b=document.getElementById('f').contentDocument.getElementById('rec');if(b){b.click();document.getElementById('recProxy').style.display='none';}}
+  catch(e){document.getElementById('recProxy').textContent='ERRO: '+e.message;}
+};
+</script>
+</body></html>
