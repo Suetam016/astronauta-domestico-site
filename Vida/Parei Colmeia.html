@@ -11,17 +11,21 @@ body.recording #rec{display:none}
 <button id="rec">● gravar</button><div id="uplink"></div>
 <script>
 "use strict";
-// ---- Parei Colmeia (Parei pra ver TV — teaser, corte 32–71s da música, 39s) ----
-// Cena 2D determinística: tudo é função pura do tempo t (segundos do corte)
+// ---- Parei Colmeia v4 (Parei pra ver TV — teaser, corte 27–71s da música, 44s) ----
+// Cena 3D determinística: tudo é função pura do tempo t (segundos do corte)
 // + uma semente fixa. Não há estado que avance por quadro, então o render
 // offline quadro a quadro é exato. Sem texto nem legendas na cena — as
 // legendas são queimadas depois, na edição. Sem giro nem mudança de cor em
 // pós: todo movimento vem da simulação e da câmera.
-// O quadro é preenchido desde o primeiro frame: um campo denso de esporos
-// luminosos cobre todo o quadro (chão de brilho) e colônias em anel
-// distribuídas por zonas cobrem toda a altura — nunca há região vazia.
-// Uso ao vivo: abrir a página e apertar ● gravar (39s).
-// Uso render: ?render=1&dur=39&fps=30&seed=7&res=2 (ou o wrapper
+// Profundidade real: cada esporo/mote/colônia tem um z e é projetado em
+// perspectiva (perto = grande e rápido, longe = pequeno e lento); a câmera
+// VOA através do campo (distância acumulada D(t), velocidade por seção) e
+// corta duro a cada batida / a cada 2 batidas nas seções rápidas — nunca
+// deriva lenta. O quadro é preenchido desde o primeiro frame: um campo denso
+// de esporos luminosos cobre todo o quadro (chão de brilho) e colônias em
+// anel distribuídas por zonas cobrem toda a altura — nunca há região vazia.
+// Uso ao vivo: abrir a página e apertar ● gravar (44s).
+// Uso render: ?render=1&dur=44&fps=30&seed=7&res=2 (ou o wrapper
 // render-parei-1080.html, que dá viewport retrato 540x960 com
 // res=2 -> canvas 1080x1920).
 const Q = new URLSearchParams(location.search);
@@ -46,16 +50,18 @@ function fit() {
 }
 fit(); addEventListener("resize", fit);
 
-// Espaço do mundo: o quadro 1080x1920 com margem de 80px em volta, para a
-// câmera (zoom + deriva) nunca expor a borda do mundo.
-const FW = 1080, FH = 1920, M = 80;
+// Espaço do mundo: o quadro 1080x1920 com margem de 160px em volta, para a
+// câmera (zoom + varreduras) nunca expor a borda do mundo: no zoom mínimo
+// (0.95) a janela visível no plano distante (z=2000) tem meia-largura 568px e
+// meia-altura 1010px, e o centro da câmera fica em [420,660]x[850,1070].
+const FW = 1080, FH = 1920, M = 160;
 const W0 = -M, W1 = FW + M, H0 = -M, H1 = FH + M;
 
 // ---------- energia da música (envelope, 0..~1.25) ----------
-// Corte = música − 32s. Batida ~0.49s (~122 BPM) o tempo todo.
-// 0–2 groove · 2–10 hook (mini-pico 7s) · 10–13 dip · 13–20 subida ·
-// 20–21 silêncio/drop · 21–31 build (pico 28s) · 31–34 dip · 34–39 pico final.
-const EKEYS = [[0, 0.45], [2, 0.45], [2.5, 0.62], [6, 0.62], [7, 0.87], [8, 0.62], [10, 0.62], [10.5, 0.35], [13, 0.35], [13.5, 0.42], [20, 0.78], [20.3, 0.16], [21, 0.16], [21.5, 0.55], [27, 0.92], [28, 1.25], [29, 0.95], [31, 0.95], [31.5, 0.55], [34, 0.55], [34.5, 0.9], [39, 1.12]];
+// Corte = música − 27s. Batida ~0.49s (~122 BPM) o tempo todo.
+// 0–7 groove · 7–15 hook (mini-pico 12s) · 15–18 dip · 18–25 subida ·
+// 25–26 silêncio/drop · 26–36 build (pico 33s) · 36–39 dip · 39–44 pico final.
+const EKEYS = [[0, 0.45], [7, 0.45], [7.5, 0.62], [11, 0.62], [12, 0.87], [13, 0.62], [15, 0.62], [15.5, 0.35], [18, 0.35], [18.5, 0.42], [25, 0.78], [25.3, 0.16], [26, 0.16], [26.5, 0.55], [32, 0.92], [33, 1.25], [34, 0.95], [36, 0.95], [36.5, 0.55], [39, 0.55], [39.5, 0.9], [44, 1.12]];
 function energy(t) {
   if (t <= EKEYS[0][0]) return EKEYS[0][1];
   for (let i = 1; i < EKEYS.length; i++) {
@@ -68,18 +74,93 @@ function energy(t) {
 }
 const BEAT = 0.49;
 function pulse(t) { const p = 0.5 + 0.5 * Math.sin(TAU * t / BEAT); return p * p; }
-function flare(t) { return gauss(t, 7, 0.6) + gauss(t, 28, 0.9) * 1.4; }
+function flare(t) { return gauss(t, 12, 0.6) + gauss(t, 33, 0.9) * 1.4; }
 
-// ---------- câmera ----------
-// Zoom lento 1.03 -> 1.20 ao longo do corte, com soco no pico dos 28s e
-// mini-soco aos 7s; deriva suave do centro. Zoom >= 1.03 e margem de 80px
-// garantem que a janela visível nunca saia do mundo.
+// ---------- profundidade 3D ----------
+// Eixo z por elemento, com projeção em perspectiva: escala na tela = F/z
+// (perto = grande e rápido, longe = pequeno e lento). F0 = 2000: em z=2000
+// a escala é 1 e o mundo cabe no quadro. A câmera voa através do campo:
+// z diminui com a distância acumulada D(t) e volta para o fundo ao passar
+// pela câmera (o fade perto de ZMIN esconde o salto).
+const ZMIN = 120, ZMAX = 2000, ZSPAN = ZMAX - ZMIN;
+const F0 = 2000;
+
+// ---------- velocidade do fly-through (unidades de mundo / s) ----------
+// v segue a energia: voo rápido no groove/hook/build/picos, lento nos dips,
+// quase parado por UM beat no drop (25–25.5s) — e volta com snap.
+const VKEYS = [
+  [0, 520], [13, 520],          // groove + hook: voo rápido desde o frame 0
+  [14.6, 140], [18.3, 140],     // dip: um respiro lento
+  [24, 620], [25, 620],         // rampa até o drop
+  [25.5, 25],                   // drop: quase congela por um beat
+  [26, 700], [33, 700],         // breakbeat build frenético
+  [36, 750],                    // pico mantido
+  [36.5, 150], [39, 150],       // dip breve: respiro
+  [39.2, 800], [44, 800],       // pico final: o voo mais rápido
+];
+function speed(t) {
+  if (t <= VKEYS[0][0]) return VKEYS[0][1];
+  for (let i = 1; i < VKEYS.length; i++) {
+    if (t <= VKEYS[i][0]) {
+      const [t0, v0] = VKEYS[i - 1], [t1, v1] = VKEYS[i];
+      return lerp(v0, v1, smooth((t - t0) / (t1 - t0)));
+    }
+  }
+  return VKEYS[VKEYS.length - 1][1];
+}
+// Distância acumulada D(t) = ∫v dt, pré-computada numa tabela (passo 5ms).
+const DSTEP = 0.005, DN = Math.round(44 / DSTEP) + 1;
+const DTAB = new Float64Array(DN);
+for (let i = 1; i < DN; i++) DTAB[i] = DTAB[i - 1] + speed((i - 0.5) * DSTEP) * DSTEP;
+function dist(t) {
+  const x = clamp(t, 0, 44) / DSTEP, i = Math.min(DN - 2, Math.floor(x)), f = x - i;
+  return DTAB[i] * (1 - f) + DTAB[i + 1] * f;
+}
+
+// ---------- câmera: cortes duros por seção, nunca deriva lenta ----------
+// Fronteiras dos planos, da tabela do tratamento: a cada ~1s no groove,
+// a cada 2 batidas (~0.98s) no hook e na subida, a cada batida (~0.49s) no
+// build (26–36s) e no pico final (39–44s); UM plano lento em cada dip.
+const CUTS = [0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 6.98, 7.96, 8.94, 9.92, 10.90, 11.20, 12.0, 12.88, 13.86, 14.60, 18.30, 19.28, 20.26, 21.24, 22.22, 23.20, 24.18, 25.0, 26.14, 26.63, 27.12, 27.61, 28.10, 28.59, 29.08, 29.57, 30.06, 30.55, 31.04, 31.53, 32.02, 32.51, 33.0, 33.49, 33.98, 34.47, 34.96, 35.45, 35.94, 36.43, 39.0, 39.49, 39.98, 40.47, 40.96, 41.45, 41.94, 42.43, 42.92, 43.41, 44.0];
+// Cada plano tem centro inicial/final e zoom inicial/final próprios (sorteio
+// por semente a partir do índice): o corte É o salto entre planos. Plano
+// rápido: push-in de 15–45% ou varredura lateral (whip); plano lento: deriva
+// curta e push de 3%. O centro fica em [420,660]x[850,1070] para a janela
+// visível nunca sair do mundo nem no zoom mínimo.
+const SHOTS = [];
+{
+  const srnd = mulberry32(SEED * 7919 + 101);
+  for (let i = 0; i < CUTS.length - 1; i++) {
+    const t0 = CUTS[i], t1 = CUTS[i + 1];
+    const slow = (t0 >= 14.6 && t0 < 18.3) || (t0 >= 36.43 && t0 < 39);
+    const cx0 = 440 + srnd() * 200, cy0 = 850 + srnd() * 220;
+    const sweep = slow ? 0.25 : (srnd() < 0.55 ? 1 : 0.35);
+    const cx1 = clamp(cx0 + (srnd() - 0.5) * 340 * sweep, 420, 660);
+    const cy1 = clamp(cy0 + (srnd() - 0.5) * 420 * sweep, 850, 1070);
+    const z0 = 0.95 + srnd() * 0.25;
+    const push = slow ? 1.03 : 1.15 + srnd() * 0.30;
+    SHOTS.push({ t0, t1, dur: t1 - t0, slow, cx0, cy0, cx1, cy1, z0, push });
+  }
+}
 function camera(t) {
-  const E = energy(t);
-  const z = lerp(1.03, 1.20, t / 39) + 0.012 * E * pulse(t) + 0.05 * gauss(t, 28, 0.7) + 0.025 * gauss(t, 7, 0.6);
-  const cx = 540 + 18 * Math.sin(t * 0.11) + 10 * Math.sin(t * 0.043 + 2);
-  const cy = 960 + 26 * Math.sin(t * 0.09 + 1.3);
-  return { z, cx, cy };
+  let i = 0;
+  while (i < SHOTS.length - 1 && t >= SHOTS[i].t1) i++;
+  const sh = SHOTS[i];
+  let lt = t - sh.t0; // tempo local no plano
+  if (sh.t0 === 25) { // plano do drop: o movimento quase congela no 1º beat
+    lt = lt < 0.5 ? lt * 0.06 : 0.03 + (lt - 0.5);
+  }
+  const u = clamp(lt / sh.dur, 0, 1);
+  const e = sh.slow ? smooth(u) : u; // plano rápido: velocidade constante (whip)
+  const cx = lerp(sh.cx0, sh.cx1, e), cy = lerp(sh.cy0, sh.cy1, e);
+  const E = energy(t), P = pulse(t);
+  const freezePulse = (t >= 25 && t < 25.5) ? 0.15 : 1;
+  const beatPulse = 0.07 * P * freezePulse * (sh.slow ? 0.4 : 1); // soco de zoom a cada batida
+  const zoom = sh.z0 * lerp(1, sh.push, e)
+    * (1 + beatPulse)
+    * (1 + 0.20 * gauss(t, 33, 0.5))   // soco máximo no pico dos 33s
+    * (1 + 0.10 * gauss(t, 12, 0.5));  // soco no mini-pico dos 12s
+  return { z: zoom, cx, cy, F: F0 * zoom };
 }
 
 // ---------- paleta (eco das colônias Estruturas) ----------
@@ -103,6 +184,7 @@ for (let i = 0; i < 13000; i++) {
   const p = SPORE_COLORS[(rnd() * SPORE_COLORS.length) | 0];
   SPORES.push({
     x0: W0 + rnd() * (W1 - W0), y0: H0 + rnd() * (H1 - H0),
+    z0: ZMIN + rnd() * ZSPAN,
     vx: (rnd() - 0.5) * 10, vy: (rnd() - 0.5) * 10,
     s: 1.8 + rnd() * 2.2, a0: 0.7 + rnd() * 0.3,
     sp: 0.5 + rnd() * 1.8, ph: rnd() * TAU,
@@ -115,6 +197,7 @@ for (let i = 0; i < 700; i++) {
   const p = PALETTE[(rnd() * PALETTE.length) | 0];
   MOTES.push({
     x0: W0 + rnd() * (W1 - W0), y0: H0 + rnd() * (H1 - H0),
+    z0: ZMIN + 80 + rnd() * (ZSPAN - 80),
     vx: (rnd() - 0.5) * 6, vy: (rnd() - 0.5) * 6,
     s: 4 + rnd() * 4, a0: 0.25 + rnd() * 0.3,
     sp: 0.3 + rnd() * 0.9, ph: rnd() * TAU, rgb: p.rgb,
@@ -131,6 +214,7 @@ for (let gy = 0; gy < ZR; gy++) for (let gx = 0; gx < ZC; gx++) {
   RINGS.push({
     x: W0 + (gx + 0.5) * (W1 - W0) / ZC + (rnd() - 0.5) * 110,
     y: H0 + (gy + 0.5) * (H1 - H0) / ZR + (rnd() - 0.5) * 80,
+    z0: 350 + rnd() * 1400,
     r0: 55 + rnd() * 75, w: (0.05 + rnd() * 0.12) * (rnd() < 0.5 ? 1 : -1),
     ph: rnd() * TAU, ci: (rnd() * PALETTE.length) | 0,
     bloom: 0,
@@ -139,6 +223,7 @@ for (let gy = 0; gy < ZR; gy++) for (let gx = 0; gx < ZC; gx++) {
 for (let i = 0; i < 12; i++) {
   RINGS.push({
     x: W0 + rnd() * (W1 - W0), y: H0 + rnd() * (H1 - H0),
+    z0: 350 + rnd() * 1400,
     r0: 45 + rnd() * 60, w: (0.05 + rnd() * 0.12) * (rnd() < 0.5 ? 1 : -1),
     ph: rnd() * TAU, ci: (rnd() * PALETTE.length) | 0, bloom: 0,
   });
@@ -146,9 +231,10 @@ for (let i = 0; i < 12; i++) {
 for (let i = 0; i < 8; i++) {
   RINGS.push({
     x: W0 + rnd() * (W1 - W0), y: H0 + rnd() * (H1 - H0),
+    z0: 350 + rnd() * 1400,
     r0: 60 + rnd() * 80, w: (0.05 + rnd() * 0.12) * (rnd() < 0.5 ? 1 : -1),
     ph: rnd() * TAU, ci: (rnd() * PALETTE.length) | 0,
-    bloom: 13 + rnd() * 6,
+    bloom: 18 + rnd() * 6,
   });
 }
 
@@ -194,10 +280,13 @@ function draw(t) {
   ctx.fillStyle = "#010208";
   ctx.fillRect(0, 0, FW, FH);
 
-  const E = energy(t), P = pulse(t), F = flare(t);
+  const E = energy(t), P = pulse(t), FL = flare(t);
   const cam = camera(t);
+  const FOC = cam.F; // focal em px (projeção em perspectiva)
+  const D = dist(t); // distância voada através do campo
+  const WW = W1 - W0, HH = H1 - H0;
 
-  // nebulosas enormes e fracas (fundo, só profundidade)
+  // nebulosas enormes e fracas em espaço de tela (fundo, só profundidade)
   ctx.save();
   ctx.globalCompositeOperation = "lighter";
   const neb = [
@@ -214,67 +303,84 @@ function draw(t) {
   }
   ctx.restore();
 
-  // câmera: o mundo gira em torno do centro do quadro
-  ctx.save();
-  ctx.translate(540, 960); ctx.scale(cam.z, cam.z); ctx.translate(-cam.cx, -cam.cy);
-
-  // esporos (chão de brilho) + motes
+  // esporos (chão de brilho) + motes, projetados em perspectiva 3D:
+  // sx = 540 + (x - cx) * F/z — perto = grande e rápido, longe = pequeno
+  // e lento. "lighter" é comutativo, então a ordem de desenho não importa.
   ctx.globalCompositeOperation = "lighter";
-  const WW = W1 - W0, HH = H1 - H0;
   for (const sp of SPORES) {
+    let u = (sp.z0 - ZMIN - D) % ZSPAN; if (u < 0) u += ZSPAN;
+    const z = ZMIN + u, sc = FOC / z;
     const x = (((sp.x0 + sp.vx * t - W0) % WW) + WW) % WW + W0;
     const y = (((sp.y0 + sp.vy * t - H0) % HH) + HH) % HH + H0;
-    ctx.globalAlpha = Math.min(1, sp.a0 * (0.8 + 0.2 * Math.sin(TAU * sp.sp * t + sp.ph)) * (0.9 + 0.25 * E));
+    const sx = 540 + (x - cam.cx) * sc, sy = 960 + (y - cam.cy) * sc;
+    if (sx < -60 || sx > 1140 || sy < -60 || sy > 1980) continue;
+    const fa = smooth((z - ZMIN) / 180); // some antes de estourar na câmera
+    if (fa <= 0) continue;
+    const sz = Math.min(40, sp.s * sc);
+    ctx.globalAlpha = Math.min(1, sp.a0 * (0.8 + 0.2 * Math.sin(TAU * sp.sp * t + sp.ph)) * (0.9 + 0.25 * E) * fa);
     ctx.fillStyle = "rgb(" + sp.rgb + ")";
-    ctx.fillRect(x - sp.s / 2, y - sp.s / 2, sp.s, sp.s);
+    ctx.fillRect(sx - sz / 2, sy - sz / 2, sz, sz);
   }
   for (const m of MOTES) {
+    let u = (m.z0 - ZMIN - D) % ZSPAN; if (u < 0) u += ZSPAN;
+    const z = ZMIN + u, sc = FOC / z;
     const x = (((m.x0 + m.vx * t - W0) % WW) + WW) % WW + W0;
     const y = (((m.y0 + m.vy * t - H0) % HH) + HH) % HH + H0;
-    ctx.globalAlpha = m.a0 * (0.7 + 0.3 * Math.sin(TAU * m.sp * t + m.ph));
+    const sx = 540 + (x - cam.cx) * sc, sy = 960 + (y - cam.cy) * sc;
+    if (sx < -60 || sx > 1140 || sy < -60 || sy > 1980) continue;
+    const fa = smooth((z - ZMIN) / 150);
+    if (fa <= 0) continue;
+    const sz = Math.min(30, m.s * sc);
+    ctx.globalAlpha = m.a0 * (0.7 + 0.3 * Math.sin(TAU * m.sp * t + m.ph)) * fa;
     ctx.fillStyle = "rgb(" + m.rgb + ")";
-    ctx.fillRect(x - m.s / 2, y - m.s / 2, m.s, m.s);
+    ctx.fillRect(sx - sz / 2, sy - sz / 2, sz, sz);
   }
   ctx.globalAlpha = 1;
 
-  // colônias em anel: respiram com a batida, giram devagar, brilham nos flares
+  // colônias em anel em 3D: respiram com a batida, giram devagar, brilham
+  // nos flares; as próximas passam voando pela câmera, as distantes ficam.
   for (const rg of RINGS) {
     const bloomA = rg.bloom > 0 ? smooth((t - rg.bloom) / 2.5) : 1;
     if (bloomA <= 0) continue;
-    const R = rg.r0 * (1 + 0.10 * E * P) * (1 + 0.12 * F);
-    const size = R * 2.67;
-    ctx.globalAlpha = Math.min(1, (0.75 + 0.45 * E * P + 0.35 * F) * bloomA);
+    let u = (rg.z0 - ZMIN - D) % ZSPAN; if (u < 0) u += ZSPAN;
+    const z = ZMIN + u, sc = FOC / z;
+    const fa = smooth((z - 250) / 250);
+    if (fa <= 0) continue;
+    const sx = 540 + (rg.x - cam.cx) * sc, sy = 960 + (rg.y - cam.cy) * sc;
+    const R = rg.r0 * (1 + 0.10 * E * P) * (1 + 0.12 * FL);
+    const size = Math.min(1400, R * 2.67 * sc);
+    if (sx < -size || sx > 1080 + size || sy < -size || sy > 1920 + size) continue;
+    ctx.globalAlpha = Math.min(1, (0.75 + 0.45 * E * P + 0.35 * FL) * bloomA * fa);
     ctx.save();
-    ctx.translate(rg.x, rg.y);
+    ctx.translate(sx, sy);
     ctx.rotate(rg.w * t + rg.ph);
     ctx.drawImage(RING_SPRITES[rg.ci], -size / 2, -size / 2, size, size);
     ctx.restore();
   }
   ctx.globalAlpha = 1;
 
-  // ondas de choque (mini-pico 7s e pico 28s)
-  if (t >= 6.5 && t <= 9.5) {
-    const u = (t - 6.5) / 3, R = 950 * u;
+  // ondas de choque em espaço de tela (mini-pico 12s e pico 33s)
+  if (t >= 11.5 && t <= 14.5) {
+    const u = (t - 11.5) / 3, R = 950 * u;
     ctx.strokeStyle = "rgba(180,240,255," + (0.8 * (1 - u)) + ")"; ctx.lineWidth = 6;
     ctx.beginPath(); ctx.arc(540, 960, R, 0, TAU); ctx.stroke();
   }
-  if (t >= 27.5 && t <= 30) {
-    const u = (t - 27.5) / 2.5, R = 1250 * u;
+  if (t >= 32.5 && t <= 35) {
+    const u = (t - 32.5) / 2.5, R = 1250 * u;
     ctx.strokeStyle = "rgba(190,245,255," + (1.0 * (1 - 0.6 * u)) + ")"; ctx.lineWidth = 9;
     ctx.beginPath(); ctx.arc(540, 960, R, 0, TAU); ctx.stroke();
     ctx.strokeStyle = "rgba(255,255,255," + (0.55 * (1 - 0.6 * u)) + ")"; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(540, 960, R * 0.97, 0, TAU); ctx.stroke();
   }
-  // brilho final (34–39s): o quadro fecha no mais claro e vivo
-  const fin = smooth((t - 34) / 5) * 0.10;
+  // brilho final (39–44s): o quadro fecha no mais claro e vivo
+  const fin = smooth((t - 39) / 5) * 0.10;
   if (fin > 0) {
     const g = ctx.createRadialGradient(540, 960, 0, 540, 960, 1100);
     g.addColorStop(0, "rgba(255,240,210," + fin + ")");
     g.addColorStop(1, "rgba(255,240,210,0)");
     ctx.fillStyle = g;
-    ctx.fillRect(W0, H0, FW + 2 * M, FH + 2 * M);
+    ctx.fillRect(0, 0, FW, FH);
   }
-  ctx.restore();
   ctx.globalCompositeOperation = "source-over";
   ctx.globalAlpha = 1;
 }
@@ -293,7 +399,7 @@ window.__parei = { draw, camera, energy, pulse, flare, restart() { t0 = performa
 <script>
 // ---- gravação do canvas (botão ● gravar) ----
 // Mesmo padrão das outras páginas: captureStream(30), MediaRecorder VP9
-// 8 Mbps, para sozinho aos 30s, baixa parei-colmeia.webm e sobe no
+// 8 Mbps, para sozinho aos 44s, baixa parei-colmeia.webm e sobe no
 // tmpfiles com catbox de reserva, mostrando o link em #uplink. É só um
 // fallback — o caminho principal é o render offline (?render=1).
 let rec = null, recChunks = [];
@@ -335,8 +441,8 @@ recB.onclick = () => {
   mr.start(250);
   document.body.classList.add("hide");
   setTimeout(() => document.body.classList.add("recording"), 500);
-  recB.textContent = "■ gravando… para em 30s";
-  setTimeout(() => { if (rec) rec.stop(); }, 30000);
+  recB.textContent = "■ gravando… para em 44s";
+  setTimeout(() => { if (rec) rec.stop(); }, 44000);
 };
 </script>
 <script>
@@ -2248,7 +2354,7 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
 </script>
 <script>
 // ---- render offline Parei Colmeia (programático, quadro a quadro, fora do tempo real) ----
-// Uso: abrir a página com ?render=1&dur=39&fps=30&seed=7&res=2
+// Uso: abrir a página com ?render=1&dur=44&fps=30&seed=7&res=2
 // (ou via o wrapper Vida/render-parei-1080.html, que dá viewport
 //  retrato 540x960 com res=2 -> canvas 1080x1920).
 // A cena é função pura do tempo, então basta chamar draw(t) para cada quadro,
