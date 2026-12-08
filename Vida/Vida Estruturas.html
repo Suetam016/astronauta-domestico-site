@@ -393,13 +393,13 @@ function pickShot(){const now=step;let best=null,bs=-1;
  for(const E of EVQ){const age=now-E.step;if(age>1500||!E.o.alive)continue;const rec=LAST[E.t]?Math.min(1,(now-LAST[E.t])/4000):1;const sc=E.w*rec*(1-age/1800)+Math.random()*.3;if(sc>bs){bs=sc;best=E}}
  if(!best||bs<.6){const big=CEL.filter(C=>C.alive&&C.n>60).sort((a,b)=>b.n-a.n);const rec=LAST.colonia?Math.min(1,(now-LAST.colonia)/3000):1;
   if(big.length&&rec>.5)best={t:'colonia',o:big[Math.floor(Math.random()*Math.min(3,big.length))]};else best={t:'passeio',o:{x:Math.random(),y:Math.random(),alive:1,fixed:1}}}
- LAST[best.t]=now;shot.t=best.t;shot.o=best.o;shot.start=now;shot.len=q('shot',420)*SPD[best.t]/3;shot.z=best.t==='passeio'?.7:best.t==='colonia'?1:1.45;
+ LAST[best.t]=now;shot.t=best.t;shot.o=best.o;shot.start=now;shot.len=q('shot',420)*SPD[best.t]/3;shot.z=best.t==='passeio'?2.2:best.t==='colonia'?2.8:3.2;
  const i=EVQ.indexOf(best);if(i>=0)EVQ.splice(i,1)}
 function demoCam(){if(step-shot.start>shot.len||!shot.o||!shot.o.alive)pickShot();
  if(shot.t==='organismo'&&ORG.length&&step%100===1){let b=null,bd=1e9;for(const o of ORG){const d=Math.hypot(wrapd(o.x-shot.o.x),wrapd(o.y-shot.o.y));if(d<bd){bd=d;b=o}}if(b&&bd*L<40)shot.o=b}
  cam.tx=shot.o.x;cam.ty=shot.o.y;let dx=cam.tx-view.cx,dy=cam.ty-view.cy;dx-=Math.round(dx);dy-=Math.round(dy);const far=Math.hypot(dx,dy)*L;
  const k=far>40?.05:.03;view.cx=((view.cx+dx*k)%1+1)%1;view.cy=((view.cy+dy*k)%1+1)%1;
- const zt=DEMO*shot.z*(far>40?.6:1);view.zoom+=(zt-view.zoom)*.04}
+ const zt=Math.max(2,DEMO*shot.z*(far>40?.6:1));view.zoom+=(zt-view.zoom)*.04}
 function caption(){capC.width=VW;capC.height=VH;cx2.clearRect(0,0,VW,VH);const fs=Math.round(Math.min(VH*.026,VW*.05));const c=CAP[shot.t]||['',''];
  let a=Math.max(0,Math.min(1,(step-shot.start)/40,(shot.start+shot.len-step)/40));
  if(shot.o){const dx=wrapd(shot.o.x-view.cx)*view.zoom*(VH/VW),dy=wrapd(shot.o.y-view.cy)*view.zoom;if(Math.abs(dx)>.42||Math.abs(dy)>.42)a=0;}cx2.globalAlpha=a;cx2.textBaseline='alphabetic';const x=fs*1.2,y=VH-fs*3.2;
@@ -2530,6 +2530,9 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
       // aquecimento: o mundo nasce sem células; avança sem desenhar até formar colônias
       hud.textContent = `aquecendo o mundo (${WARM} passos)…`;
       await dbg.run(WARM);
+      // começa fechado: a câmera diretora tem piso de zoom 2 e nunca abre o quadro
+      // (o zoom inicial ~1.2 deixava o quadro 0 vazio e a diretora demorava ~2s a fechar)
+      dbg.view.zoom = 2.8;
       const st0 = dbg.stats();
       hud.textContent = `mundo pronto: ${st0.cel} células, ${st0.vac | 0} vesículas · renderizando ${W}x${H} · ${TOTAL} quadros (${FPS}fps, ${DUR}s) · ${(BR / 1e6).toFixed(0)} Mbps…`;
       const muxer = new Mp4Muxer.Muxer({
@@ -2574,7 +2577,9 @@ if (typeof module === "object" && typeof module.exports === "object") Object.ass
         const silence = t >= 19.5 && t < 21.5;
         const k = silence ? 1 : Math.min(12, Math.max(1, Math.round(base * mult)));
         await dbg.run(k);
-        if (silence) dbg.view.zoom = 0.55;
+        // respiro do silêncio: só 40% mais aberto que o plano atual, piso 1.8 —
+        // o 0.55 antigo mostrava o mundo inteiro e esvaziava o retrato
+        if (silence) dbg.view.zoom = Math.max(1.8, (dbg.shot.z || 2.8) * 0.6);
         dbg.draw();
         if (gl2) gl2.finish();
         // captura o canvas (preserveDrawingBuffer:true) via toDataURL
