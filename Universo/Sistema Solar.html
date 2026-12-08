@@ -11,12 +11,16 @@ body.recording #rec{display:none}
 <button id="rec">● gravar</button><div id="uplink"></div>
 <script>
 "use strict";
-// ---- Sistema Solar (Ver o céu — breakdown, corte 63–93s da música, 30s) ----
+// ---- Sistema Solar (Ver o céu — breakdown, corte 71–101s da música, 30s — v5) ----
 // Cena 2D determinística: tudo é função pura do tempo t (segundos do corte)
 // + uma semente fixa. Não há estado que avance por quadro, então o render
 // offline quadro a quadro é exato. Sem texto nem legendas na cena — as
 // legendas são queimadas depois, na edição. Sem giro nem mudança de cor em
-// pós: todo movimento vem da simulação e da câmera.
+// pós: todo movimento vem da simulação e da câmera. v5: o corte começa no
+// "Ver o céu." (o que era 8s no v4), então a subida da câmera é a ABERTURA
+// (0–2s); os flares foram para 10s e 20.5s; a cauda (22–30s, o trecho
+// experimental do fim da música) tem mergulho lento para o sol + espiral
+// convergindo de volta.
 // Uso ao vivo: abrir a página e apertar ● gravar (30s).
 // Uso render: ?render=1&dur=30&fps=30&seed=7&res=2 (ou o wrapper
 // render-sistema-solar-1080.html, que dá viewport retrato 540x960 com
@@ -81,10 +85,10 @@ for (let i = 0; i < 5200; i++) {
 const W5 = (Math.PI / 2) / 20;
 const OMEGA = (r) => W5 * Math.pow(1060 / r, 1.5);
 const PLANETS = [
-  // a0 escolhido para que cada planeta varra só a faixa segura durante o
-  // close-up (t<8s): perto do eixo horizontal, longe do quadro — a meia-
-  // largura visível com zoom 1.6 é 337px, e o planeta varre ω*8 rad em 8s,
-  // então o a0 centra a varredura na zona segura (|cos θ| grande).
+  // a0 escolhido para que cada planeta varra só a faixa segura durante a
+  // abertura (t<2s, close-up): perto do eixo horizontal, longe do quadro —
+  // a meia-largura visível com zoom 1.6 é 337px, e o planeta varre ω*2 rad
+  // em 2s, então o a0 centra a varredura na zona segura (|cos θ| grande).
   { r: 620, size: 44, color: "#2dd4bf", a0: -0.70 },           // teal
   { r: 780, size: 36, color: "#ff5c8a", a0: 2.64, ring: true }, // rosa, com anel
   { r: 920, size: 56, color: "#a8d8ff", a0: -0.39 },           // azul pálido
@@ -93,13 +97,13 @@ const PLANETS = [
 // Planeta 1 (o mais interno, laranja): órbita excêntrica tipo cometa, com o
 // sol num dos focos — semi-eixo 480px, excentricidade 0.625. O periélio fica
 // a 180px do centro do sol (70px de raio do sol + ~90px de vão + ~20px do
-// planeta) e cai aos 28.5s, no segundo flare. O movimento médio (n=0.15
+// planeta) e cai aos 20.5s, no segundo flare. O movimento médio (n=0.15
 // rad/s) foi escolhido para que o periélio anterior caia antes do corte:
-// durante o close-up (t<8s) o planeta fica do lado direito, a 700–780px do
-// centro, fora do quadro — os planetas circulares (raio >= 620px) também
-// ficam fora, porque a meia-largura visível com zoom 1.6 é só 337px.
-// Perto do sol ele dispara (2ª lei de Kepler): passa voando no flare.
-const P1 = { a: 480, e: 0.625, n: 0.15, tPeri: 28.5, thPeri: Math.PI };
+// na abertura (t<2s) o planeta fica do lado direito, a ~780px do centro
+// (perto do afélio), fora do quadro no close-up — e aparece na borda
+// direita durante a subida da câmera. Perto do sol ele dispara (2ª lei de
+// Kepler): passa voando no flare.
+const P1 = { a: 480, e: 0.625, n: 0.15, tPeri: 20.5, thPeri: Math.PI };
 function keplerE(M, e) { let E = M; for (let i = 0; i < 6; i++) E -= (E - e * Math.sin(E) - M) / (1 - e * Math.cos(E)); return E; }
 function planet1(t) {
   let M = P1.n * (t - P1.tPeri);
@@ -120,18 +124,24 @@ function planetPos(t) {
 }
 
 // ---------- sol: brilho com os dois flares ----------
-// 1 normal; pico 2.2 aos 18s; pico 3.0 aos 28.5s (ainda ~1.9 aos 30s, para o
-// quadro final continuar claro e vivo).
-function flare(t) { return 1 + 1.2 * gauss(t, 18, 0.9) + 2.0 * gauss(t, 28.5, 1.2); }
+// 1 normal; pico 2.2 aos 10s; pico 3.0 aos 20.5s; brilho suave 1.5 aos
+// 29.2s, no fragmento final ("Incrivelmente seco..."), para o quadro de
+// fechamento aquecer sem explodir.
+function flare(t) { return 1 + 1.2 * gauss(t, 10, 0.9) + 2.0 * gauss(t, 20.5, 1.2) + 0.5 * gauss(t, 29.2, 0.8); }
 
 // ---------- câmera ----------
-// 0–8s: close-up da espiral (zoom 1.6, centro no sol). 8–10s: zoom-out
-// rápido e suave (ease-out cúbico) até 0.55, centro no sol. 10–30s: segura.
+// 0–2s: ABERTURA — close-up da espiral (zoom 1.6, centro no sol) e subida
+// rápida e suave (ease-out cúbico) até 0.55, revelando o sistema solar no
+// "Ver o céu.". 2–20s: segura no plano aberto. 20–30s: mergulho lento em
+// direção ao sol (a cauda experimental): zoom 0.55 -> 1.15 e o centro desce
+// de 960 para 830, fechando no sol com a espiral apertada ao redor dele.
 // Com zoom 0.55 a meia-largura visível é ~980px, então as órbitas cabem.
 function camera(t) {
-  if (t < 8) return { z: 1.6, cy: 800 };
-  if (t < 10) { const u = (t - 8) / 2, e = 1 - Math.pow(1 - u, 3); return { z: 1.6 + (0.55 - 1.6) * e, cy: 800 + (960 - 800) * e }; }
-  return { z: 0.55, cy: 960 };
+  if (t < 0.2) return { z: 1.6, cy: 800 };
+  if (t < 2) { const u = (t - 0.2) / 1.8, e = 1 - Math.pow(1 - u, 3); return { z: 1.6 + (0.55 - 1.6) * e, cy: 800 + (960 - 800) * e }; }
+  if (t < 20) return { z: 0.55, cy: 960 };
+  const u = (t - 20) / 10, e = u * u * (3 - 2 * u);
+  return { z: 0.55 + (1.15 - 0.55) * e, cy: 960 + (830 - 960) * e };
 }
 
 function drawPlanet(x, y, p) {
@@ -178,13 +188,20 @@ function draw(t) {
   for (const p of PLANETS) { ctx.beginPath(); ctx.arc(CX, SUN_Y, p.r, 0, TAU); ctx.stroke(); }
   ctx.beginPath(); ctx.ellipse(CX + 300, SUN_Y, 480, 375, 0, 0, TAU); ctx.stroke(); // órbita do planeta 1
 
-  // espiral: rotação diferencial + deriva lenta para fora + pulso ~2 Hz
+  // espiral: rotação diferencial + deriva lenta para fora + pulso ~2 Hz.
+  // Na cauda (t>20) a deriva inverte — as partículas convergem de volta
+  // para o sol — e a rotação acelera: a espiral "volta" numa forma nova,
+  // apertada ao redor do sol. Os pulsos de 23s e 26.5s marcam os dois
+  // estouros do trecho experimental (94s e 97s da música).
+  const drift = t <= 20 ? 8 * t : 160 - 14 * (t - 20);
+  const spinExtra = t <= 20 ? 0 : 0.35 * (t - 20) * (t - 20) / 10;
+  const pulse = 0.25 * gauss(t, 23, 0.5) + 0.3 * gauss(t, 26.5, 0.7);
   ctx.globalCompositeOperation = "lighter";
   for (const pt of PARTS) {
-    const a = pt.a0 + pt.w * t;
-    const r = 40 + (((pt.r0 - 40) + 8 * t) % 580) + pt.jr;
+    const a = pt.a0 + pt.w * (t + spinExtra);
+    const r = 40 + (((pt.r0 - 40) + drift) % 580) + pt.jr;
     const x = CX + r * Math.cos(a), y = SUN_Y + r * Math.sin(a);
-    const b = (0.55 + 0.45 * Math.sin(TAU * 2 * t + pt.ph)) * (1.15 - r / 1400);
+    const b = (0.55 + 0.45 * Math.sin(TAU * 2 * t + pt.ph) + pulse) * (1.15 - r / 1400);
     ctx.globalAlpha = Math.max(0.08, Math.min(1, b));
     ctx.fillStyle = pt.c;
     ctx.fillRect(x - pt.s / 2, y - pt.s / 2, pt.s, pt.s);
@@ -217,19 +234,30 @@ function draw(t) {
 
   // anéis de choque dos flares (expandem a partir do sol e somem)
   ctx.globalCompositeOperation = "lighter";
-  if (t >= 17.5 && t <= 20.5) {
-    const u = (t - 17.5) / 3, R = 900 * u;
+  if (t >= 9.5 && t <= 12.5) {
+    const u = (t - 9.5) / 3, R = 900 * u;
     ctx.strokeStyle = "rgba(180,240,255," + (0.9 * (1 - u)) + ")"; ctx.lineWidth = 7;
     ctx.beginPath(); ctx.arc(CX, SUN_Y, R, 0, TAU); ctx.stroke();
     ctx.strokeStyle = "rgba(255,255,255," + (0.5 * (1 - u)) + ")"; ctx.lineWidth = 2.5;
     ctx.beginPath(); ctx.arc(CX, SUN_Y, R * 0.97, 0, TAU); ctx.stroke();
   }
-  if (t >= 27.5 && t <= 30) {
-    const u = (t - 27.5) / 2.5, R = 1100 * u;
+  if (t >= 19.5 && t <= 22) {
+    const u = (t - 19.5) / 2.5, R = 1100 * u;
     ctx.strokeStyle = "rgba(190,245,255," + (1.0 * (1 - 0.7 * u)) + ")"; ctx.lineWidth = 9;
     ctx.beginPath(); ctx.arc(CX, SUN_Y, R, 0, TAU); ctx.stroke();
     ctx.strokeStyle = "rgba(255,255,255," + (0.6 * (1 - 0.7 * u)) + ")"; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(CX, SUN_Y, R * 0.97, 0, TAU); ctx.stroke();
+  }
+  // anéis suaves da cauda experimental (pulsos de 94s e 97s da música)
+  if (t >= 23 && t <= 24.5) {
+    const u = (t - 23) / 1.5, R = 500 * u;
+    ctx.strokeStyle = "rgba(190,245,255," + (0.45 * (1 - u)) + ")"; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(CX, SUN_Y, R, 0, TAU); ctx.stroke();
+  }
+  if (t >= 26.5 && t <= 28) {
+    const u = (t - 26.5) / 1.5, R = 600 * u;
+    ctx.strokeStyle = "rgba(190,245,255," + (0.45 * (1 - u)) + ")"; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(CX, SUN_Y, R, 0, TAU); ctx.stroke();
   }
   ctx.restore();
   ctx.globalCompositeOperation = "source-over";
